@@ -216,7 +216,8 @@ export class WorkgroupApi {
                 role: 'contributor',
             });
             // only pass the auth-related headers from the user's request on to kfam
-            const authHeaders = ['authorization', 'cookie', this.userIdHeader];
+            // (Node lower-cases incoming header names, so compare in lower case)
+            const authHeaders = ['authorization', 'cookie', this.userIdHeader.toLowerCase()];
             const {headers} = req;
             Object.keys(headers).forEach(
                 (key) => authHeaders.includes(key) || delete headers[key]
