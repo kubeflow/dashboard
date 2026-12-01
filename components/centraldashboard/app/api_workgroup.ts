@@ -25,6 +25,7 @@ interface AddOrRemoveContributorRequest {
 
 interface HasWorkgroupResponse {
     user: string;
+    email?: string;
     hasAuth: boolean;
     hasWorkgroup: boolean;
     registrationFlowAllowed: boolean;
@@ -311,6 +312,7 @@ export class WorkgroupApi {
                     hasWorkgroup: false,
                     registrationFlowAllowed: this.registrationFlowAllowed,
                 };
+                if (req.query.identity === 'email') response.email = req.user.email;
                 if (req.user.hasAuth) {
                     const workgroup = await this.getWorkgroupInfo(
                         req.user,

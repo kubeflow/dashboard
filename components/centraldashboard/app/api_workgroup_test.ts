@@ -259,6 +259,8 @@ describe('Workgroup API', () => {
                 };
                 const response = await sendTestRequest(url, headers);
                 expect(response).toEqual(expectedResponse);
+                expect(await sendTestRequest(url + '?identity=email', headers))
+                    .toEqual({...expectedResponse, email: 'test@testdomain.com'});
                 expect(mockProfilesService.readBindings)
                     .toHaveBeenCalledWith('test@testdomain.com');
                 expect(mockProfilesService.v1RoleClusteradminGet)

@@ -3,6 +3,22 @@ import {KubernetesService} from './k8s_service';
 import {Interval, MetricsService} from './metrics_service';
 import {WorkgroupApi} from './api_workgroup';
 
+// A confirmed iframe navigation receives no replacement document. The
+// initiating dashboard observes this short-lived, per-attempt receipt.
+export function confirmFrameNavigation(req: Request, res: Response) {
+  res.set('Cache-Control', 'no-store');
+  if (req.method === 'HEAD' || typeof req.query.check === 'string') {
+    return res.sendStatus(204);
+  }
+  const id = req.query.id;
+  const site = req.get('Sec-Fetch-Site');
+  if (typeof id !== 'string' || !/^\d{1,10}(-\d{1,10}){3}$/.test(id) ||
+      (site && site !== 'same-origin')) return res.sendStatus(400);
+  return res.cookie('dashboard-frame-confirm-' + id, '1', {
+    maxAge: 60000, path: '/_/', sameSite: 'strict', secure: req.secure,
+  }).sendStatus(204);
+}
+
 export const ERRORS = {
   no_metrics_service_configured: 'No metrics service configured',
   operation_not_supported: 'Operation not supported',
@@ -99,6 +115,7 @@ export class Api {
    */
   routes(): Router {
     return Router()
+        .get('/dashboard-frame-confirm', confirmFrameNavigation)
         .get('/metrics', async (req: Request, res: Response) => {
             if (!this.metricsService) {
                 return apiError({
