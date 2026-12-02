@@ -171,8 +171,8 @@ function reducedBinding({namespace, role}, bindings) {
     return !current || MEMBERSHIP_ROLES.indexOf(current.role) < MEMBERSHIP_ROLES.indexOf(role);
 }
 
-function lostAccess({previous, scope}, next) {
-    if (!previous || (previous.isClusterAdmin && !next.isClusterAdmin)) return true;
+function lostNamespaceAccess({previous, scope}, next) {
+    if (!previous) return true;
     const bindings = effectiveBindings(next.namespaces);
     return previous.namespaces.some(binding => (!scope || scope === ALL_NAMESPACES || binding.namespace === scope) &&
         reducedBinding(binding, bindings));
@@ -198,7 +198,7 @@ function useDashboardData() {
     const finishRestore = useEffectEvent(environment => {
         if (!cachedSession) return;
         // Embedded editors can retain data from a membership that was revoked.
-        if (environment && lostAccess(cachedSession, environment)) setFrameRevision(value => value + 1);
+        if (environment && lostNamespaceAccess(cachedSession, environment)) setFrameRevision(value => value + 1);
         setCachedSession(null);
     });
 
@@ -705,7 +705,7 @@ function visitedTenants({previousTenants, namespace, namespaces}) {
     return new Set([...previousTenants, ...names]);
 }
 
-function FramedApplication({src, namespace, retainedNamespace, namespaces, hasSession, deferStart, verifying, onTraverse}) {
+function FramedApplication({src, namespace, retainedNamespace, namespaces, session, deferStart, verifying, onTraverse}) {
     const [reopened, setReopened] = useState(0);
     useLayoutEffect(() => {
         let leftByBack = false;
@@ -762,6 +762,7 @@ function FramedApplication({src, namespace, retainedNamespace, namespaces, hasSe
     const [connections] = useState(() => new WeakMap());
     const [documentState, setDocumentState] = useState(() => ({
         href: !src || deferStart ? null : href, namespace, namespaces, previousTenants: new Set(), key: 0,
+        isClusterAdmin: !!session?.isClusterAdmin,
     }));
     // A missing selection can defer a new document. An already-open unscoped
     // document keeps its form state while the menu or memberships recover.
@@ -773,7 +774,9 @@ function FramedApplication({src, namespace, retainedNamespace, namespaces, hasSe
         !namespaces.some(membership => membership.namespace === lastTenant);
     const tenant = !src ? (revoked ? undefined : lastTenant) : namespace ??
         (lastTenant === retainedNamespace ? retainedNamespace : undefined);
-    if (documentState.href !== href || lastTenant !== tenant || documentState.namespaces !== namespaces) {
+    const isClusterAdmin = session ? !!session.isClusterAdmin : documentState.isClusterAdmin;
+    if (documentState.href !== href || lastTenant !== tenant || documentState.namespaces !== namespaces ||
+        documentState.isClusterAdmin !== isClusterAdmin) {
         // A revoked tenant's draft must be cleared before its replacement
         // receives a namespace, even when both use the same URL.
         let previousTenants = documentState.previousTenants;
@@ -794,15 +797,16 @@ function FramedApplication({src, namespace, retainedNamespace, namespaces, hasSe
                 (!src || previousTenants.has(member.namespace) || lastTenant === member.namespace ||
                     (lastTenant === ALL_NAMESPACES && (!canUpdateAll || remaining.has(member.namespace)))));
         }
-        const replace = retireHistory || (lastTenant !== tenant && (revoked || (!tenant && lastTenant)));
-        setDocumentState({href, namespace: tenant, namespaces, previousTenants: replace ? new Set() : previousTenants,
-            key: replace ? documentState.key + 1 : documentState.key});
+        const lostAdmin = documentState.isClusterAdmin && !isClusterAdmin;
+        const replace = lostAdmin || retireHistory || (lastTenant !== tenant && (revoked || (!tenant && lastTenant)));
+        setDocumentState({href, namespace: tenant, namespaces, isClusterAdmin,
+            previousTenants: replace ? new Set() : previousTenants, key: replace ? documentState.key + 1 : documentState.key});
     }
     // Keep the document and its browser history if the app is already at the
     // requested URL. A shell-initiated switch still replaces the old tenant.
     const recordNavigation = page => {
         const resource = namespacedResource(new URL(page).pathname);
-        const denied = resource && hasSession && !verifying && !namespaces.some(member => member.namespace === resource.namespace);
+        const denied = resource && session && !verifying && !namespaces.some(member => member.namespace === resource.namespace);
         setDocumentState(current => {
             // When the parent already displays the collection, canonicalizing a
             // revoked child detail to the same URL cannot trigger another load.
@@ -1078,6 +1082,11 @@ function DashboardView({session, workgroup, frameRevision, verifying, registrati
     }, [drawer]);
     useEffect(() => {
         if (!drawer || verifying) return;
+        const narrow = window.matchMedia('(max-width: 1100px)');
+        if (!narrow.matches) {
+            setDrawer(false);
+            return;
+        }
         const sidebar = sidebarRef.current;
         const close = sidebar.querySelector('.cd-close');
         close.focus();
@@ -1102,12 +1111,11 @@ function DashboardView({session, workgroup, frameRevision, verifying, registrati
                 close.focus();
             }
         }
-        const wide = window.matchMedia('(min-width: 1101px)');
-        function onResize() { if (wide.matches) setDrawer(false); }
-        wide.addEventListener('change', onResize);
+        function onResize(event) { if (!event.matches) setDrawer(false); }
+        narrow.addEventListener('change', onResize);
         document.addEventListener('keydown', onKeyDown);
         return () => {
-            wide.removeEventListener('change', onResize);
+            narrow.removeEventListener('change', onResize);
             document.removeEventListener('keydown', onKeyDown);
             if (toggle.current?.getClientRects().length) toggle.current.focus();
         };
@@ -1267,7 +1275,7 @@ function DashboardView({session, workgroup, frameRevision, verifying, registrati
                     <FramedApplication key={frameRevision} src={showApp ? frame : null} namespace={session && !needsLinks ? namespace : undefined}
                         retainedNamespace={unknownPage && session ? requestedNamespace : undefined}
                         deferStart={unknownPage && (!session || !requestedNamespace)}
-                        namespaces={namespaces} hasSession={!!session} verifying={verifying} onTraverse={closeDrawer}/>}
+                        namespaces={namespaces} session={session} verifying={verifying} onTraverse={closeDrawer}/>}
                 {waitForFrame ? (!problems && <p role="status">Loading application…</p>) : showApp ? null :
                     !session ? (!problems && <p role="status">Loading dashboard…</p>) :
                     path === '/' ? <Home namespace={namespace} platformInfo={session.platform}

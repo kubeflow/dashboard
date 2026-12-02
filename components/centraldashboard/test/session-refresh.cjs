@@ -265,12 +265,14 @@ async function testSessionRefresh(page, origin, scenario) {
         await page.waitForFunction(() => document.querySelector('.cd-error')?.textContent.includes('env-info'));
         await page.waitForSelector('iframe.cd-app-frame', {hidden: true});
         assert.equal(await verified.$eval('textarea', input => input.value), 'draft for verified account');
+        // Gaining cluster-admin access preserves the running document.
+        scenario.isClusterAdmin = true;
         scenario.environmentStatus = 200;
         await retry();
         await waitForForm(page, scenario.user, shared);
         assert.equal(await verified.$eval('textarea', input => input.value), 'draft for verified account');
         // Status may acquire or lose the email field during a rolling update.
-        for (const omitEmail of [false, true]) {
+        for (const omitEmail of [false, true, false]) {
             scenario.omitStatusEmail = omitEmail;
             const refreshed = page.waitForResponse(response => response.url().endsWith('/workgroup/env-info'));
             await retry();
@@ -278,11 +280,21 @@ async function testSessionRefresh(page, origin, scenario) {
             await waitForForm(page, scenario.user, shared);
             assert.equal(await verified.$eval('textarea', input => input.value), 'draft for verified account');
         }
+        // Revoking cluster-wide access retires the app even if all namespace bindings stay the same.
+        scenario.isClusterAdmin = false;
+        await retry();
+        await page.waitForFunction(ns => {
+            const doc = document.querySelector('.cd-app-frame')?.contentDocument;
+            return doc?.querySelector('output')?.textContent === ns && doc.querySelector('textarea')?.value === '';
+        }, {}, shared);
+        const member = await waitForForm(page, scenario.user, shared);
+        await member.type('textarea', 'member draft');
+        scenario.omitStatusEmail = true;
         signIn('sam@sixth.example', 'sixth-profile');
         await retry();
         const switched = await waitForForm(page, scenario.user, shared);
         assert.equal(await switched.$eval('textarea', input => input.value), '');
-        assert.ok(verified.isDetached());
+        assert.ok(member.isDetached());
         scenario.user = 'sam@viewer.example';
         scenario.memberships = [{user: scenario.user, namespace: shared, role: 'viewer'}];
         scenario.environmentGate = new Promise(resolve => { releaseEnvironment = resolve; });
@@ -390,6 +402,7 @@ async function testSessionRefresh(page, origin, scenario) {
         releaseEnvironment?.();
         delete scenario.environmentGate;
         delete scenario.activities;
+        delete scenario.isClusterAdmin;
         delete scenario.omitStatusEmail;
         delete scenario.registrationFlowAllowed;
         delete scenario.withoutNavigationApi;

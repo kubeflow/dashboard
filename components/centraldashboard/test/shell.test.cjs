@@ -1081,6 +1081,29 @@ async function testDrawerKeyboard(page, origin, scenario) {
         await page.waitForFunction(() => location.pathname === '/_/reports/history');
         await traverseWithDrawer('back', 'pathname', '/_/reports/');
         await traverseWithDrawer('forward', 'pathname', '/_/reports/history');
+
+        // Widening the window must release the workspace even while the drawer's page is cached.
+        for (const whileAway of [false, true]) {
+            await page.setViewport({width: 840, height: 800});
+            await page.goto(origin + '/activity?ns=research-team', {waitUntil: 'networkidle0'});
+            await page.click(toggle);
+            await page.waitForSelector('.cd-workspace[inert]');
+            if (whileAway) {
+                await page.evaluate(() => addEventListener('pageshow', event => {
+                    window.cachedDrawer = event.persisted;
+                }, {once: true}));
+                await page.goto(origin + '/manage-users', {waitUntil: 'networkidle0'});
+            }
+            await page.setViewport({width: 1440, height: 900});
+            if (whileAway) {
+                await page.evaluate(() => history.back());
+                await page.waitForSelector('activity-view', {visible: true});
+                assert.equal(await page.evaluate(() => window.cachedDrawer), true);
+            }
+            await page.waitForSelector('.cd-workspace:not([inert])');
+            await page.click('.cd-tabs a[href^="/?"]');
+            await page.waitForSelector('.home-links', {visible: true});
+        }
     } finally {
         release?.();
         delete scenario.withoutNavigationApi;

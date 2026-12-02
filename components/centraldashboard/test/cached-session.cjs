@@ -44,8 +44,9 @@ async function testCachedSession(page, origin, [first, second], scenario, editor
     const user = 'editor@first.example';
     const draft = 'Draft before a native dashboard navigation';
     try {
-        for (const change of ['none', 'membership', 'account', 'role', 'other membership']) {
+        for (const change of ['none', 'membership', 'account', 'role', 'other membership', 'admin granted', 'admin revoked']) {
             scenario.user = user;
+            scenario.isClusterAdmin = change === 'admin revoked';
             scenario.omitStatusEmail = change === 'account';
             scenario.appRedirect = {path: '/jupyter/', url: editorUrl};
             scenario.memberships = [{namespace: first, role: 'owner', user}, {namespace: second, role: 'contributor', user}];
@@ -63,6 +64,7 @@ async function testCachedSession(page, origin, [first, second], scenario, editor
             });
             if (change === 'membership' || change === 'other membership') scenario.memberships.pop();
             if (change === 'role') scenario.memberships[1].role = 'viewer';
+            scenario.isClusterAdmin = change === 'admin granted';
             if (change === 'account') {
                 scenario.user = 'editor@second.example';
                 scenario.memberships = scenario.memberships.map(ns => ({...ns, user: scenario.user}));
@@ -101,7 +103,8 @@ async function testCachedSession(page, origin, [first, second], scenario, editor
                 };
                 frame.contentWindow.postMessage('read-draft', new URL(url).origin, [channel.port2]);
             }), editorUrl);
-            assert.equal(value, change === 'none' || change === 'other membership' ? draft : '');
+            const retainsDraft = ['none', 'other membership', 'admin granted'].includes(change);
+            assert.equal(value, retainsDraft ? draft : '', change);
         }
     } finally {
         releaseEnvironment?.();
@@ -109,6 +112,7 @@ async function testCachedSession(page, origin, [first, second], scenario, editor
         delete scenario.omitStatusEmail;
         delete scenario.appRedirect;
         delete scenario.memberships;
+        delete scenario.isClusterAdmin;
         delete scenario.user;
         scenario.environmentStatus = 200;
     }
