@@ -9,22 +9,23 @@ import './home.css';
 
 // Links come from the administrator's dashboard configuration. Shortcuts open
 // inside the Dashboard and keep the active namespace and application fragment.
-function linkTarget(link, namespace, embedded) {
+function linkTarget(link, namespace, embedded, allowEmail) {
     if (embedded) return dashboardHref(link, namespace, true);
     if (typeof link !== 'string' || !link.trim()) return undefined;
     try {
         const url = new URL(link, window.location.origin);
+        if (allowEmail && url.protocol === 'mailto:') return url.href;
         return ['http:', 'https:'].includes(url.protocol) ? url.href : undefined;
     } catch {
         return undefined;
     }
 }
 
-function LinksCard({title, items, namespace, embedded = false, logo}) {
+function LinksCard({title, items, namespace, embedded = false, allowEmail = false, logo}) {
     return <section className="home-links">
         <h2>{logo && <img alt="" width="24" height="24" src={logo}/>} {title}</h2>
         {items.map(({key, text, desc, link}) => {
-            const href = linkTarget(link, namespace, embedded);
+            const href = linkTarget(link, namespace, embedded, allowEmail);
             return <a key={key} className="home-link" href={href}
                 target={embedded ? undefined : '_blank'}
                 rel={embedded ? undefined : 'noopener noreferrer'}>
@@ -64,7 +65,7 @@ export default function Home({namespace, platformInfo, quickLinks = [],
             {platform && <LinksCard title={platform.title} logo={platform.logo}
                 items={platform.links.map(({headerText, secondaryText, link}) =>
                     ({key: link, text: headerText, desc: secondaryText, link}))}/>}
-            <LinksCard title="Documentation" items={documentationItems}/>
+            <LinksCard title="Documentation" items={documentationItems} allowEmail/>
         </div>
     </div>;
 }
