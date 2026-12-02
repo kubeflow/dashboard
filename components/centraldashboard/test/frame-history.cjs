@@ -53,7 +53,52 @@ async function testUnsavedForm(page, origin, owner, waitForApp) {
     }
 }
 
+async function testReportHistory(page, origin, [owner, viewer], scenario, waitForApp) {
+    const report = '/reports/cluster/';
+    try {
+        for (const link of ['/app/{ns}', '/jupyter/']) {
+            const editor = link.replace('{ns}', owner);
+            scenario.links = {menuLinks: [{text: 'Report', link: report}, {text: 'Editor', link}]};
+            scenario.namespaces = [owner, viewer];
+            scenario.metricsStatus = 503;
+            await page.goto(origin + '/_' + report + '?ns=' + owner, {waitUntil: 'networkidle0'});
+            const child = page.frames().find(frame => frame.url() === origin + report);
+            assert.equal(await child.$eval('h1', el => el.textContent), [owner, viewer].join(', '));
+            // The report SPA keeps its list in memory while displaying a scoped editor.
+            await child.evaluate((path, namespace, connect) => {
+                const heading = document.querySelector('h1');
+                const all = heading.textContent;
+                window.onpopstate = () => { heading.textContent = all; };
+                history.pushState({}, '', path);
+                if (connect) {
+                    window.onmessage = ({data}) => {
+                        if (data.type === 'namespace-selected') heading.textContent = data.value;
+                    };
+                    parent.postMessage({type: 'iframe-connected'}, location.origin);
+                } else heading.textContent = namespace;
+            }, editor, owner, link === '/jupyter/');
+            await page.waitForFunction((path, ns) => location.pathname === '/_' + path &&
+                document.querySelector('.cd-app-frame')?.contentDocument?.querySelector('h1')?.textContent === ns,
+            {}, editor, owner);
+
+            scenario.namespaces = [owner];
+            delete scenario.metricsStatus;
+            await page.click('.cd-error button');
+            await waitForApp(page, origin + editor, owner);
+            assert.ok(child.isDetached(), 'Retire the browsing context that retained the previous report');
+            const entries = await page.$eval('.cd-app-frame', frame => frame.contentWindow.navigation.entries()
+                .map(entry => new URL(entry.url).pathname));
+            assert.ok(!entries.includes(report), 'The previous global report must be unreachable in the child history');
+        }
+    } finally {
+        delete scenario.links;
+        delete scenario.metricsStatus;
+        delete scenario.namespaces;
+    }
+}
+
 async function testFrameHistory(page, origin, namespaces, waitForApp, scenario) {
+    await testReportHistory(page, origin, namespaces, scenario, waitForApp);
     const [owner, viewer] = namespaces;
     const list = '/jupyter/';
     const detail = '/jupyter/notebook/details/' + viewer + '/model';

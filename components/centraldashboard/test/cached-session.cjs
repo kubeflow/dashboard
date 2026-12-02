@@ -44,16 +44,23 @@ async function testCachedSession(page, origin, [first, second], scenario, editor
     const user = 'editor@first.example';
     const draft = 'Draft before a native dashboard navigation';
     try {
-        for (const change of ['none', 'membership', 'account', 'role', 'other membership', 'admin granted', 'admin revoked']) {
+        for (const change of ['none', 'membership', 'account', 'role', 'other membership', 'other membership after connection',
+            'admin granted', 'admin revoked']) {
             scenario.user = user;
             scenario.isClusterAdmin = change === 'admin revoked';
             scenario.omitStatusEmail = change === 'account';
-            scenario.appRedirect = {path: '/jupyter/', url: editorUrl};
+            const connected = change === 'other membership after connection';
+            scenario.appRedirect = connected ? undefined : {path: '/jupyter/', url: editorUrl};
             scenario.memberships = [{namespace: first, role: 'owner', user}, {namespace: second, role: 'contributor', user}];
-            if (change === 'other membership') scenario.memberships.push({namespace: 'another-team', role: 'viewer', user});
+            if (change.startsWith('other membership')) scenario.memberships.push({namespace: 'another-team', role: 'viewer', user});
             const selected = change === 'role' ? 'All namespaces' : second;
             // Finish the initial document load so Chrome can cache it.
             await page.goto(origin + '/_/jupyter/?ns=' + encodeURIComponent(selected), {waitUntil: 'networkidle0'});
+            if (connected) {
+                const notebook = page.frames().find(frame => frame.url() === origin + '/jupyter/');
+                await notebook.waitForFunction(ns => document.querySelector('output')?.textContent === ns, {}, selected);
+                await notebook.evaluate(url => location.assign(url), editorUrl);
+            }
             await page.waitForFunction(ns => document.querySelector('select')?.value === ns &&
                 document.querySelector('.cd-app-frame')?.contentDocument === null, {}, selected);
             await page.frames().find(frame => frame.url() === editorUrl).type('textarea', draft);
@@ -62,7 +69,7 @@ async function testCachedSession(page, origin, [first, second], scenario, editor
                     window.editorRestore = {cached: event.persisted, hidden: !!document.querySelector('[hidden][inert] .cd-app-frame')};
                 }, {once: true});
             });
-            if (change === 'membership' || change === 'other membership') scenario.memberships.pop();
+            if (change === 'membership' || change.startsWith('other membership')) scenario.memberships.pop();
             if (change === 'role') scenario.memberships[1].role = 'viewer';
             scenario.isClusterAdmin = change === 'admin granted';
             if (change === 'account') {
@@ -103,7 +110,8 @@ async function testCachedSession(page, origin, [first, second], scenario, editor
                 };
                 frame.contentWindow.postMessage('read-draft', new URL(url).origin, [channel.port2]);
             }), editorUrl);
-            const retainsDraft = ['none', 'other membership', 'admin granted'].includes(change);
+            // A direct redirect never received the selected namespace. A connected editor did.
+            const retainsDraft = connected || change === 'none' || change === 'admin granted';
             assert.equal(value, retainsDraft ? draft : '', change);
         }
     } finally {

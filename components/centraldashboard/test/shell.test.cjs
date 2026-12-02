@@ -48,6 +48,7 @@ function serveDashboard(scenario) {
             ({namespace, role: namespace === namespaces[0] ? 'owner' : 'viewer', user: scenario.user || user})),
     });
     app.get('/jupyter/', async (_, res, next) => {
+        if (scenario.notebookRequests !== undefined) ++scenario.notebookRequests;
         await scenario.notebookListGate;
         next();
     });
@@ -88,7 +89,7 @@ function serveDashboard(scenario) {
         await scenario.menuGate;
         res.status(scenario.menuStatus || 200).json(scenario.links || links);
     });
-    app.get('/api/metrics', (_, res) => res.status(405).json({error: 'Operation not supported'}));
+    app.get('/api/metrics', (_, res) => res.status(scenario.metricsStatus || 405).json({error: 'Operation not supported'}));
     app.get('/reports/cluster/', (_, res) => {
         ++scenario.reportRequests;
         const permissions = access();
@@ -659,15 +660,23 @@ async function testNamespacedLinks(page, origin, scenario) {
     delete scenario.namespaces;
 }
 
+async function leaveForCachedBack(page, origin) {
+    await page.evaluate(() => addEventListener('pageshow', e => { window.cachedApp = e.persisted; }, {once: true}));
+    await page.goto(origin + '/activity', {waitUntil: 'networkidle0'});
+}
+
+function waitForFrameText(page, selector, expected) {
+    return page.waitForFunction((selector, text) => {
+        const frame = document.querySelector('.cd-app-frame');
+        return frame?.getBoundingClientRect().width > 0 && frame.contentDocument?.querySelector(selector)?.textContent === text;
+    }, {}, selector, expected);
+}
+
 async function testStartupPermissions(page, origin, scenario) {
     const report = '/reports/cluster/';
     const draft = 'Unsubmitted changes';
     const loadedNamespaces = 'select option[value="' + namespaces[0] + '"]';
     const errorFrom = api => page.waitForFunction(name => document.querySelector('.cd-error')?.textContent.includes(name), {}, api);
-    const heading = expected => page.waitForFunction(text => {
-        const frame = document.querySelector('.cd-app-frame');
-        return frame?.getBoundingClientRect().width > 0 && frame.contentDocument?.querySelector('h1')?.textContent === text;
-    }, {}, expected);
     scenario.links = {...links, menuLinks: [{text: 'Cluster reports', link: report}]};
     try {
         for (const trigger of ['Retry', 'Back']) {
@@ -684,7 +693,7 @@ async function testStartupPermissions(page, origin, scenario) {
                 if (launch === 'unknown') {
                     assert.equal(await page.$('.cd-app-frame'), null);
                 } else {
-                    await heading(admin ? 'Cluster report' : namespaces.join(', '));
+                    await waitForFrameText(page, 'h1', admin ? 'Cluster report' : namespaces.join(', '));
                     await page.frames().find(frame => frame.url() === origin + report).type('textarea', draft);
                 }
                 assert.equal(scenario.reportRequests, launch === 'unknown' ? 0 : 1);
@@ -708,10 +717,7 @@ async function testStartupPermissions(page, origin, scenario) {
                     await page.waitForSelector('.cd-app-frame', {hidden: true});
                     assert.equal(scenario.reportRequests, 1);
                 }
-                if (trigger === 'Back') {
-                    await page.evaluate(() => addEventListener('pageshow', e => { window.cachedReport = e.persisted; }, {once: true}));
-                    await page.goto(origin + '/activity', {waitUntil: 'networkidle0'});
-                }
+                if (trigger === 'Back') await leaveForCachedBack(page, origin);
                 scenario.isClusterAdmin = false;
                 if (launch === 'namespace loss') scenario.namespaces = [namespaces[0]];
                 scenario.environmentStatus = 200;
@@ -720,8 +726,8 @@ async function testStartupPermissions(page, origin, scenario) {
                 else await page.evaluate(() => history.back());
                 assert.equal((await (await verified).json()).isClusterAdmin, false);
                 await page.waitForSelector(loadedNamespaces);
-                await heading(scenario.namespaces.join(', '));
-                if (trigger === 'Back') assert.equal(await page.evaluate(() => window.cachedReport), true);
+                await waitForFrameText(page, 'h1', scenario.namespaces.join(', '));
+                if (trigger === 'Back') assert.equal(await page.evaluate(() => window.cachedApp), true);
                 assert.equal(await page.$eval('.cd-app-frame', f => f.contentDocument.querySelector('textarea').value),
                     preserve ? draft : '', trigger + ' from ' + launch);
                 assert.equal(scenario.reportRequests, admin || launch === 'namespace loss' ? 2 : 1,
@@ -736,6 +742,54 @@ async function testStartupPermissions(page, origin, scenario) {
         delete scenario.namespaces;
         delete scenario.reportRequests;
         scenario.environmentStatus = 200;
+    }
+}
+
+async function testVerifiedFrameAccess(page, origin, scenario) {
+    const [owner] = namespaces;
+    const report = '/reports/cluster/';
+    const draft = 'Draft before refresh';
+    scenario.links = {...links, menuLinks: [...links.menuLinks, {text: 'Cluster reports', link: report}]};
+    try {
+        for (const shortLogin of [false, true]) {
+            scenario.omitStatusEmail = shortLogin;
+            for (const trigger of ['Retry', 'Back']) {
+                // The plain report lists every membership. Only the connected app receives the toolbar selection.
+                for (const [scope, removeNamespace, expectedLoads] of [
+                    [null, false, 1], [null, true, 2], [owner, true, 1],
+                    ['All namespaces', false, 1], ['All namespaces', true, trigger === 'Back' ? 2 : 1],
+                ]) {
+                    const path = scope ? '/jupyter/' : report;
+                    const counter = scope ? 'notebookRequests' : 'reportRequests';
+                    const content = members => scope === owner ? owner : members.join(scope ? ',' : ', ');
+                    const selector = scope ? 'output' : 'h1';
+                    const context = [shortLogin ? 'short login' : 'full access', trigger, scope || 'unscoped', removeNamespace].join(', ');
+                    scenario[counter] = 0;
+                    scenario.namespaces = namespaces;
+                    scenario.metricsStatus = 503;
+                    await page.goto(origin + '/_' + path + '?ns=' + encodeURIComponent(scope || owner), {waitUntil: 'networkidle0'});
+                    await waitForFrameText(page, selector, content(namespaces));
+                    await page.frames().find(frame => frame.url() === origin + path).type('textarea', draft);
+                    if (trigger === 'Back') await leaveForCachedBack(page, origin);
+
+                    if (removeNamespace) scenario.namespaces = [owner];
+                    delete scenario.metricsStatus;
+                    const verified = page.waitForResponse(r => r.url().endsWith('/workgroup/env-info'));
+                    if (trigger === 'Back') await page.evaluate(() => history.back());
+                    else await page.click('.cd-error button');
+                    assert.deepEqual((await (await verified).json()).namespaces.map(ns => ns.namespace), scenario.namespaces, context);
+                    await page.waitForSelector('.cd-error', {hidden: true});
+                    await page.waitForSelector('select option[value="' + namespaces[1] + '"]', {hidden: removeNamespace});
+                    await waitForFrameText(page, selector, content(scenario.namespaces));
+                    if (trigger === 'Back') assert.equal(await page.evaluate(() => window.cachedApp), true, context);
+                    assert.equal(await page.$eval('.cd-app-frame', f => f.contentDocument.querySelector('textarea').value),
+                        expectedLoads === 1 ? draft : '', context);
+                    assert.equal(scenario[counter], expectedLoads, context);
+                }
+            }
+        }
+    } finally {
+        for (const key of ['links', 'omitStatusEmail', 'namespaces', 'metricsStatus', 'reportRequests', 'notebookRequests']) delete scenario[key];
     }
 }
 
@@ -1423,6 +1477,7 @@ async function main() {
         await testReportDateRange(page, origin, scenario);
         await testNamespacedLinks(page, origin, scenario);
         await testStartupPermissions(page, origin, scenario);
+        await testVerifiedFrameAccess(page, origin, scenario);
         await testUnselectedNamespace(page, origin, scenario);
         await testRemovedNamespace(page, origin, scenario);
         await testHomeCardRoutes(page, origin, scenario);
