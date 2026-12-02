@@ -171,36 +171,16 @@ function reducedBinding({namespace, role}, bindings) {
     return !current || MEMBERSHIP_ROLES.indexOf(current.role) < MEMBERSHIP_ROLES.indexOf(role);
 }
 
-function lostNamespaceAccess({previous, scope}, next) {
-    if (!previous) return true;
-    const bindings = effectiveBindings(next.namespaces);
-    return previous.namespaces.some(binding => (!scope || scope === ALL_NAMESPACES || binding.namespace === scope) &&
-        reducedBinding(binding, bindings));
-}
-
 function useDashboardData() {
-    const [{workgroup, session, verifying}, setAccount] = useState({workgroup: null, session: null});
+    const [{workgroup, access, verifying}, setAccount] = useState({workgroup: null, access: null});
+    // env-info adds platform metadata to the permissions used by the embedded app.
+    const session = access?.platform ? access : null;
     const completedProfile = useRef(null);
     const [links, setLinks] = useState(PENDING_LINKS);
     const [metrics, setMetrics] = useState({});
     const [errors, setErrors] = useState([]);
     const [revision, setRevision] = useState(0);
-    const [cachedSession, setCachedSession] = useState(null);
-    const [frameRevision, setFrameRevision] = useState(0);
-    const hideCachedPage = useEffectEvent(() => {
-        if (cachedSession) return;
-        const route = new URL(location.href);
-        const app = embeddedUrl(route);
-        const scope = app && (namespacedResource(app.pathname)?.namespace || route.searchParams.get('ns'));
-        // The browser can paint a cached document before its pageshow handler.
-        flushSync(() => setCachedSession({previous: session, scope}));
-    });
-    const finishRestore = useEffectEvent(environment => {
-        if (!cachedSession) return;
-        // Embedded editors can retain data from a membership that was revoked.
-        if (environment && lostNamespaceAccess(cachedSession, environment)) setFrameRevision(value => value + 1);
-        setCachedSession(null);
-    });
+    const [restoring, setRestoring] = useState(false);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -215,21 +195,22 @@ function useDashboardData() {
             const checkOwnership = status.hasAuth && status.registrationFlowAllowed;
             const needsProfile = !!status.email && checkOwnership && !status.hasWorkgroup && !profileCreated;
             setAccount(previous => {
-                let retained = !needsProfile && matchesStatus(previous.session, status) ? previous.session : null;
-                // The full-identity status can rule out ownership before the detailed
-                // memberships arrive. Other roles still belong to this same account.
-                if (retained && status.email && !status.hasWorkgroup) {
-                    const namespaces = status.hasAuth ? retained.namespaces.filter(ns => ns.role !== 'owner') : [];
-                    retained = {...retained, namespaces};
+                const retained = !needsProfile && matchesStatus(previous.access, status) ? previous.access : null;
+                const verified = status.email && status.access;
+                let access = verified ? {...retained, ...status.access, user: status.email, hasAuth: status.hasAuth} : retained;
+                // A full-identity status from an older server can still rule out ownership.
+                if (access && status.email && !status.hasWorkgroup) {
+                    const namespaces = status.hasAuth ? access.namespaces.filter(ns => ns.role !== 'owner') : [];
+                    access = {...access, namespaces};
                 }
                 // A short-login check cannot resolve registration until env-info
                 // returns. Keep the current form mounted during that check.
                 const awaitingSetup = !status.email && retained && previous.workgroup?.needsProfile;
-                return {workgroup: {...status, needsProfile: needsProfile || !!awaitingSetup, profileCreated}, session: retained,
-                    verifying: !!retained && !status.email};
+                return {workgroup: {...status, needsProfile: needsProfile || !!awaitingSetup, profileCreated}, access,
+                    verifying: !!access && !verified};
             });
             if (needsProfile) {
-                finishRestore(null);
+                setRestoring(false);
                 return;
             }
             const environment = {...await api('workgroup/env-info', signal), hasAuth: status.hasAuth};
@@ -238,7 +219,7 @@ function useDashboardData() {
             // identity's document and check the second login's registration.
             if (!matchesStatus(environment, status)) {
                 completedProfile.current = null;
-                setAccount({workgroup: null, session: null});
+                setAccount({workgroup: null, access: null});
                 if (rechecking) throw new Error('Account changed while loading the dashboard');
                 return loadSession(true);
             }
@@ -250,13 +231,13 @@ function useDashboardData() {
             const stillCompleting = !!completedProfile.current;
             const needsSetup = !status.email && checkOwnership && !stillCompleting && !ownsProfile;
             setAccount(previous => ({workgroup: {...previous.workgroup, needsProfile: needsSetup, profileCreated: stillCompleting},
-                session: environment}));
+                access: environment}));
             // The last owner role may disappear between these two reads. Show
             // the latest memberships while confirming the registration decision.
             if (!rechecking && status.email && checkOwnership && status.hasWorkgroup && !ownsProfile) {
                 return loadSession(true);
             }
-            finishRestore(environment);
+            setRestoring(false);
         }
         loadSession().catch(error => {
             if (!signal.aborted) setErrors(existing => [...existing, error.message]);
@@ -264,7 +245,8 @@ function useDashboardData() {
         function onPageHide(event) {
             if (!event.persisted) return;
             controller.abort();
-            hideCachedPage();
+            // Hide the document before the browser captures it for Back.
+            flushSync(() => setRestoring(true));
         }
         function onPageShow(event) {
             if (!event.persisted) return;
@@ -302,20 +284,20 @@ function useDashboardData() {
     }, [revision]);
 
     function reload() {
-        setAccount(previous => previous.session && !previous.workgroup.email ? {...previous, verifying: true} : previous);
+        setAccount(previous => previous.access && !previous.workgroup.access ? {...previous, verifying: true} : previous);
         setErrors([]);
         setRevision(value => value + 1);
     }
     function profileCreated() {
         // Keep the completed form dismissed while the environment catches up.
         completedProfile.current = {user: workgroup.email || session.user, hasAuth: workgroup.hasAuth};
-        setAccount(previous => ({...previous, session: null,
+        setAccount(previous => ({...previous, access: null,
             workgroup: {...previous.workgroup, hasWorkgroup: true, needsProfile: false, profileCreated: true}}));
         reload();
     }
     const registration = workgroup?.needsProfile || (session && !workgroup.profileCreated &&
         !session.hasAuth && !session.namespaces.length);
-    return {session, workgroup, frameRevision, verifying: !!cachedSession || verifying, registration, profileCreated, links, metrics, errors, reload};
+    return {session, workgroup, access, verifying: restoring || !!verifying, registration, profileCreated, links, metrics, errors, reload};
 }
 
 function Icon({name}) {
@@ -705,7 +687,7 @@ function visitedTenants({previousTenants, namespace, namespaces}) {
     return new Set([...previousTenants, ...names]);
 }
 
-function FramedApplication({src, namespace, retainedNamespace, namespaces, session, deferStart, verifying, onTraverse}) {
+function FramedApplication({src, namespace, retainedNamespace, namespaces, isClusterAdmin, deferStart, verifying, onTraverse}) {
     const [reopened, setReopened] = useState(0);
     useLayoutEffect(() => {
         let leftByBack = false;
@@ -762,7 +744,7 @@ function FramedApplication({src, namespace, retainedNamespace, namespaces, sessi
     const [connections] = useState(() => new WeakMap());
     const [documentState, setDocumentState] = useState(() => ({
         href: !src || deferStart ? null : href, namespace, namespaces, previousTenants: new Set(), key: 0,
-        isClusterAdmin: !!session?.isClusterAdmin,
+        isClusterAdmin, verifying,
     }));
     // A missing selection can defer a new document. An already-open unscoped
     // document keeps its form state while the menu or memberships recover.
@@ -774,9 +756,8 @@ function FramedApplication({src, namespace, retainedNamespace, namespaces, sessi
         !namespaces.some(membership => membership.namespace === lastTenant);
     const tenant = !src ? (revoked ? undefined : lastTenant) : namespace ??
         (lastTenant === retainedNamespace ? retainedNamespace : undefined);
-    const isClusterAdmin = session ? !!session.isClusterAdmin : documentState.isClusterAdmin;
     if (documentState.href !== href || lastTenant !== tenant || documentState.namespaces !== namespaces ||
-        documentState.isClusterAdmin !== isClusterAdmin) {
+        documentState.isClusterAdmin !== isClusterAdmin || documentState.verifying !== verifying) {
         // A revoked tenant's draft must be cleared before its replacement
         // receives a namespace, even when both use the same URL.
         let previousTenants = documentState.previousTenants;
@@ -791,22 +772,23 @@ function FramedApplication({src, namespace, retainedNamespace, namespaces, sessi
             // Only a live, connected All-namespaces app can receive a narrowed list.
             // Its message contains names, so a role downgrade still needs a fresh document.
             const doc = frame.current?.contentDocument;
-            const canUpdateAll = tenant === ALL_NAMESPACES && connections.get(doc)?.namespace === ALL_NAMESPACES &&
+            const canUpdateAll = !verifying && !documentState.verifying && tenant === ALL_NAMESPACES &&
+                connections.get(doc)?.namespace === ALL_NAMESPACES &&
                 setDashboardNamespace(new URL(doc.URL)).href === href;
             retireHistory = documentState.namespaces.some(member => reducedBinding(member, remaining) &&
-                (!src || previousTenants.has(member.namespace) || lastTenant === member.namespace ||
+                (!src || !lastTenant || previousTenants.has(member.namespace) || lastTenant === member.namespace ||
                     (lastTenant === ALL_NAMESPACES && (!canUpdateAll || remaining.has(member.namespace)))));
         }
         const lostAdmin = documentState.isClusterAdmin && !isClusterAdmin;
         const replace = lostAdmin || retireHistory || (lastTenant !== tenant && (revoked || (!tenant && lastTenant)));
-        setDocumentState({href, namespace: tenant, namespaces, isClusterAdmin,
+        setDocumentState({href, namespace: tenant, namespaces, isClusterAdmin, verifying,
             previousTenants: replace ? new Set() : previousTenants, key: replace ? documentState.key + 1 : documentState.key});
     }
     // Keep the document and its browser history if the app is already at the
     // requested URL. A shell-initiated switch still replaces the old tenant.
     const recordNavigation = page => {
         const resource = namespacedResource(new URL(page).pathname);
-        const denied = resource && session && !verifying && !namespaces.some(member => member.namespace === resource.namespace);
+        const denied = resource && !verifying && !namespaces.some(member => member.namespace === resource.namespace);
         setDocumentState(current => {
             // When the parent already displays the collection, canonicalizing a
             // revoked child detail to the same URL cannot trigger another load.
@@ -1058,12 +1040,13 @@ export default function DashboardShell() {
         </div></>;
 }
 
-function DashboardView({session, workgroup, frameRevision, verifying, registration, profileCreated, links, metrics, problems}) {
-    const accountKey = JSON.stringify([workgroup?.hasAuth, workgroup?.email || session?.user]);
+function DashboardView({session, workgroup, access, verifying, registration, profileCreated, links, metrics, problems}) {
+    const accountKey = JSON.stringify([workgroup?.hasAuth, workgroup?.email || access?.user]);
     const href = useSyncExternalStore(subscribeToLocation, currentHref);
     const route = new URL(href);
-    const bindings = session?.namespaces || EMPTY;
-    const namespaces = useMemo(() => Array.from(effectiveBindings(bindings).values()), [bindings]);
+    const bindings = access?.namespaces || EMPTY;
+    const frameNamespaces = useMemo(() => Array.from(effectiveBindings(bindings).values()), [bindings]);
+    const namespaces = session ? frameNamespaces : EMPTY;
     const requestedFrame = embeddedUrl(route);
     const resource = namespacedResource(requestedFrame?.pathname);
     const appRoute = resource && session ? resourceRoute(route, resource, namespaces) : route;
@@ -1148,9 +1131,8 @@ function DashboardView({session, workgroup, frameRevision, verifying, registrati
         embeddedUrl(new URL(canonicalHref)) : requestedFrame;
     const nestedMissing = !home && !contributors && !frame && window.self !== window.top;
     const user = session?.user || workgroup?.user || '';
-    // Older status endpoints only identify a short login. Wait for the full
-    // identity before opening an editable document on those servers.
-    const canOpenFrame = session || (!verifying && workgroup?.email && (workgroup.hasWorkgroup || workgroup.hasAuth));
+    // Older servers supply complete frame permissions only through env-info.
+    const canOpenFrame = session || (access && (workgroup.hasWorkgroup || workgroup.hasAuth));
 
     useEffect(() => {
         if (path === '/logout') window.top.location.href = '/logout';
@@ -1272,10 +1254,10 @@ function DashboardView({session, workgroup, frameRevision, verifying, registrati
                         <a href={dashboardHref('/activity', namespace)} aria-current={path === '/activity' ? 'page' : undefined}>Activity</a>
                     </nav></>}
                 {(showApp || ((home || contributors) && session)) &&
-                    <FramedApplication key={frameRevision} src={showApp ? frame : null} namespace={session && !needsLinks ? namespace : undefined}
+                    <FramedApplication src={showApp ? frame : null} namespace={session && !needsLinks ? namespace : undefined}
                         retainedNamespace={unknownPage && session ? requestedNamespace : undefined}
                         deferStart={unknownPage && (!session || !requestedNamespace)}
-                        namespaces={namespaces} session={session} verifying={verifying} onTraverse={closeDrawer}/>}
+                        namespaces={frameNamespaces} isClusterAdmin={access.isClusterAdmin} verifying={verifying} onTraverse={closeDrawer}/>}
                 {waitForFrame ? (!problems && <p role="status">Loading application…</p>) : showApp ? null :
                     !session ? (!problems && <p role="status">Loading dashboard…</p>) :
                     path === '/' ? <Home namespace={namespace} platformInfo={session.platform}

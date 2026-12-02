@@ -42,6 +42,11 @@ const links = {
 function serveDashboard(scenario) {
     const app = express();
     const renderPage = dashboardPage(publicDir, scenario.settingsFile);
+    const access = () => ({
+        isClusterAdmin: !scenario.hasAuth || scenario.isClusterAdmin === true,
+        namespaces: scenario.memberships || (scenario.namespaces || namespaces).map(namespace =>
+            ({namespace, role: namespace === namespaces[0] ? 'owner' : 'viewer', user: scenario.user || user})),
+    });
     app.get('/jupyter/', async (_, res, next) => {
         await scenario.notebookListGate;
         next();
@@ -62,6 +67,7 @@ function serveDashboard(scenario) {
         await scenario.workgroupGate;
         res.status((req.query.identity === 'email' && scenario.workgroupStatus) || 200).json({user: (scenario.user || user).split('@')[0],
             email: req.query.identity === 'email' && !scenario.omitStatusEmail ? scenario.user || user : undefined,
+            access: req.query.identity === 'email' && !scenario.omitStatusEmail && !scenario.omitStatusAccess ? access() : undefined,
             hasWorkgroup: scenario.registered, hasAuth: scenario.hasAuth,
             registrationFlowAllowed: scenario.registrationFlowAllowed ?? true});
     });
@@ -75,9 +81,7 @@ function serveDashboard(scenario) {
         await scenario.environmentGate;
         res.status(scenario.environmentStatus).json({
             user: scenario.user || user, platform: {kubeflowVersion: 'development', logoutUrl: '/sign-out'},
-            isClusterAdmin: !scenario.hasAuth || scenario.isClusterAdmin === true,
-            namespaces: scenario.memberships || (scenario.namespaces || namespaces).map(namespace =>
-                ({namespace, role: namespace === namespaces[0] ? 'owner' : 'viewer', user: scenario.user || user})),
+            ...access(),
         });
     });
     app.get('/api/dashboard-links', async (_, res) => {
@@ -85,6 +89,12 @@ function serveDashboard(scenario) {
         res.status(scenario.menuStatus || 200).json(scenario.links || links);
     });
     app.get('/api/metrics', (_, res) => res.status(405).json({error: 'Operation not supported'}));
+    app.get('/reports/cluster/', (_, res) => {
+        ++scenario.reportRequests;
+        const permissions = access();
+        const title = permissions.isClusterAdmin ? 'Cluster report' : permissions.namespaces.map(ns => ns.namespace).join(', ');
+        res.set('Cache-Control', 'no-cache').send('<h1>' + title + '</h1><textarea></textarea>');
+    });
     app.get('/api/activities/:namespace', async (req, res) =>
         res.json(scenario.activities ? await scenario.activities(req.params.namespace) : []));
     app.get('/api/workgroup/get-contributors/:namespace', (_, res) => res.json([]));
@@ -647,6 +657,86 @@ async function testNamespacedLinks(page, origin, scenario) {
     await waitForApp('/jupyter/#/details', scenario.namespaces.join(','));
     assert.equal(await allFrame.$eval('textarea', el => el.value), allDraft);
     delete scenario.namespaces;
+}
+
+async function testStartupPermissions(page, origin, scenario) {
+    const report = '/reports/cluster/';
+    const draft = 'Unsubmitted changes';
+    const loadedNamespaces = 'select option[value="' + namespaces[0] + '"]';
+    const errorFrom = api => page.waitForFunction(name => document.querySelector('.cd-error')?.textContent.includes(name), {}, api);
+    const heading = expected => page.waitForFunction(text => {
+        const frame = document.querySelector('.cd-app-frame');
+        return frame?.getBoundingClientRect().width > 0 && frame.contentDocument?.querySelector('h1')?.textContent === text;
+    }, {}, expected);
+    scenario.links = {...links, menuLinks: [{text: 'Cluster reports', link: report}]};
+    try {
+        for (const trigger of ['Retry', 'Back']) {
+            for (const launch of ['admin', 'member', 'namespace loss', 'unknown', 'rolling admin', 'rolling member']) {
+                const admin = launch === 'admin' || launch === 'rolling admin';
+                const preserve = launch === 'member' || launch === 'rolling member';
+                scenario.reportRequests = 0;
+                scenario.namespaces = namespaces;
+                scenario.isClusterAdmin = admin || launch === 'unknown';
+                scenario.omitStatusAccess = launch === 'unknown';
+                scenario.environmentStatus = 503;
+                await page.goto(origin + '/_' + report, {waitUntil: 'networkidle0'});
+                await errorFrom('env-info');
+                if (launch === 'unknown') {
+                    assert.equal(await page.$('.cd-app-frame'), null);
+                } else {
+                    await heading(admin ? 'Cluster report' : namespaces.join(', '));
+                    await page.frames().find(frame => frame.url() === origin + report).type('textarea', draft);
+                }
+                assert.equal(scenario.reportRequests, launch === 'unknown' ? 0 : 1);
+                if (launch === 'rolling admin') {
+                    // Verify the admin session and leave a menu error available for Retry.
+                    scenario.environmentStatus = 200;
+                    scenario.menuStatus = 503;
+                    await page.click('.cd-error button');
+                    await page.waitForSelector(loadedNamespaces);
+                    await errorFrom('dashboard-links');
+                    delete scenario.menuStatus;
+                }
+                if (launch.startsWith('rolling')) {
+                    scenario.omitStatusAccess = true;
+                    scenario.isClusterAdmin = false;
+                    scenario.environmentStatus = 503;
+                    const failed = page.waitForResponse(r => r.url().endsWith('/workgroup/env-info'));
+                    await page.click('.cd-error button');
+                    assert.equal((await failed).status(), 503);
+                    await errorFrom('env-info');
+                    await page.waitForSelector('.cd-app-frame', {hidden: true});
+                    assert.equal(scenario.reportRequests, 1);
+                }
+                if (trigger === 'Back') {
+                    await page.evaluate(() => addEventListener('pageshow', e => { window.cachedReport = e.persisted; }, {once: true}));
+                    await page.goto(origin + '/activity', {waitUntil: 'networkidle0'});
+                }
+                scenario.isClusterAdmin = false;
+                if (launch === 'namespace loss') scenario.namespaces = [namespaces[0]];
+                scenario.environmentStatus = 200;
+                const verified = page.waitForResponse(r => r.url().endsWith('/workgroup/env-info'));
+                if (trigger === 'Retry') await page.click('.cd-error button');
+                else await page.evaluate(() => history.back());
+                assert.equal((await (await verified).json()).isClusterAdmin, false);
+                await page.waitForSelector(loadedNamespaces);
+                await heading(scenario.namespaces.join(', '));
+                if (trigger === 'Back') assert.equal(await page.evaluate(() => window.cachedReport), true);
+                assert.equal(await page.$eval('.cd-app-frame', f => f.contentDocument.querySelector('textarea').value),
+                    preserve ? draft : '', trigger + ' from ' + launch);
+                assert.equal(scenario.reportRequests, admin || launch === 'namespace loss' ? 2 : 1,
+                    trigger + ' from ' + launch);
+            }
+        }
+    } finally {
+        delete scenario.links;
+        delete scenario.menuStatus;
+        delete scenario.omitStatusAccess;
+        delete scenario.isClusterAdmin;
+        delete scenario.namespaces;
+        delete scenario.reportRequests;
+        scenario.environmentStatus = 200;
+    }
 }
 
 async function testUnselectedNamespace(page, origin, scenario) {
@@ -1332,6 +1422,7 @@ async function main() {
         }
         await testReportDateRange(page, origin, scenario);
         await testNamespacedLinks(page, origin, scenario);
+        await testStartupPermissions(page, origin, scenario);
         await testUnselectedNamespace(page, origin, scenario);
         await testRemovedNamespace(page, origin, scenario);
         await testHomeCardRoutes(page, origin, scenario);
