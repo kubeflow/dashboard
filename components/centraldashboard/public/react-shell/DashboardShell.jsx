@@ -571,7 +571,7 @@ function switchApplication(iframe, target, predecessor, controller) {
 }
 
 // Observe both a new child document and same-document SPA navigation.
-function observeFrameHistory(iframe, onNavigate, onHistoryEntry) {
+function observeFrameHistory(iframe, onNavigate, onHistoryEntry, documents) {
     let stopObserving;
     let previousDocument;
     let entryId;
@@ -580,6 +580,20 @@ function observeFrameHistory(iframe, onNavigate, onHistoryEntry) {
     let sequence = 0;
     const slots = new Map();
     const scopes = new Map();
+    function discardSlot(key, position) {
+        scopes.delete(key);
+        scopes.delete(position);
+        slots.delete(key);
+    }
+    function pruneInventory() {
+        const entries = iframe.contentDocument?.defaultView?.navigation?.entries();
+        if (entries?.length !== history.length) return;
+        // Each readable child entry occupies a distinct joint history step.
+        // Accounting for all steps also rules out a hidden cross-origin stop.
+        const reachable = new Set(entries.map(entry => entry.id));
+        for (const key of scopes.keys()) if (key !== undefined && !reachable.has(key)) scopes.delete(key);
+        for (const key of slots.keys()) if (!reachable.has(key)) slots.delete(key);
+    }
     frameHistories.set(iframe, {scopes, observeDocument: onLoad});
 
     function syncEntries(doc, leftDocument, changeType) {
@@ -602,9 +616,7 @@ function observeFrameHistory(iframe, onNavigate, onHistoryEntry) {
             // slot must be ahead of it. A traversal alone proves no deletion.
             for (const [key, position] of slots) {
                 if (!forward.includes(key) && position.pushed <= previous.seen) continue;
-                scopes.delete(key);
-                scopes.delete(position);
-                slots.delete(key);
+                discardSlot(key, position);
             }
         }
         if (id && !slots.has(id)) {
@@ -617,6 +629,7 @@ function observeFrameHistory(iframe, onNavigate, onHistoryEntry) {
         else if (doc) opaqueSource = undefined;
         forward = current ? navigation.entries().slice(current.index + 1).map(entry => entry.id) : [];
         entryId = id;
+        pruneInventory();
     }
 
     function onLoad() {
@@ -628,6 +641,37 @@ function observeFrameHistory(iframe, onNavigate, onHistoryEntry) {
         previousDocument = doc?.URL === 'about:blank' ? undefined : doc;
         if (doc?.location.origin !== location.origin) return;
         const navigation = doc.defaultView.navigation;
+        // An active Document exposes entries for its same-origin predecessors.
+        // Watch its oldest entry for eviction even if other frames consume
+        // some joint history steps. A restored Document can expose a different
+        // same-origin segment, so end each watch on pagehide.
+        let firstEntry;
+        let entryWatch;
+        function watchOldest() {
+            const first = navigation?.entries()[0];
+            if (!first || (first === firstEntry && !entryWatch.signal.aborted)) return;
+            firstEntry = first;
+            if (!entryWatch || entryWatch.signal.aborted) {
+                const controller = entryWatch = new AbortController();
+                doc.defaultView.addEventListener('pagehide', () => controller.abort(), {once: true, signal: controller.signal});
+            }
+            const id = first.id;
+            first.addEventListener('dispose', () => {
+                if (iframe.contentDocument !== doc) return;
+                scopes.delete(id);
+                const evicted = slots.get(id);
+                // A linked replacement or branch already removed that ID.
+                // Evicting a pushed stop also evicts every stop known to
+                // precede its creation, even across an opaque page.
+                if (evicted) {
+                    for (const [key, position] of slots) {
+                        if (position.seen < evicted.pushed) discardSlot(key, position);
+                    }
+                    if (!scopes.has(evicted)) slots.delete(id);
+                }
+                pruneInventory();
+            }, {once: true, signal: entryWatch.signal});
+        }
         const predecessors = appPredecessors.get(doc)?.entries || new Map();
         let href;
         let lastEntry;
@@ -644,7 +688,12 @@ function observeFrameHistory(iframe, onNavigate, onHistoryEntry) {
                 const previous = location.href;
                 const ancestor = predecessors.get(childEntry(doc));
                 const result = original.apply(this, args);
-                if (iframe.contentDocument === doc) onCommit(previous, ancestor);
+                if (iframe.contentDocument === doc) {
+                    // Older browsers identify a native anchor by URL. A router
+                    // can reuse it for a different entry via the History API.
+                    if (!navigation) documents.get(doc)?.redirect?.forget(doc.URL);
+                    onCommit(previous, ancestor);
+                }
                 return result;
             }
             try {
@@ -670,6 +719,7 @@ function observeFrameHistory(iframe, onNavigate, onHistoryEntry) {
                 event?.type === 'back_forward';
             if (iframe.contentDocument !== doc) return;
             syncEntries(doc, false, event?.navigationType);
+            watchOldest();
             const entry = childEntry(doc);
             if (doc.location.href === href && entry === lastEntry && !traversed) return;
             if (event?.navigationType === 'push' || (event?.type === 'hashchange' && href) ||
@@ -717,6 +767,7 @@ function observeFrameHistory(iframe, onNavigate, onHistoryEntry) {
         }
         const stopListening = stopObserving;
         stopObserving = () => {
+            entryWatch?.abort();
             stopListening();
             stopPush?.();
             stopReplace?.();
@@ -737,24 +788,28 @@ function observeFrameHistory(iframe, onNavigate, onHistoryEntry) {
 function frameScope(state, doc, record) {
     if (record?.namespace) return record.namespace;
     if (record?.routeNamespace) return record.routeNamespace;
+    const redirect = record?.redirect?.scope();
+    if (redirect) return redirect;
     if (!doc || doc.URL === state.href) return state.routeNamespace;
     return undefined;
 }
 
-function mustReloadFrame(previous, next, doc, record, revoked, historyScopes) {
-    if (previous.isClusterAdmin && !next.isClusterAdmin) return true;
-    if (previous.namespace && previous.namespace !== next.namespace && (revoked || !next.namespace)) return true;
-    if (previous.namespaces === next.namespaces) return false;
+function frameAccessChange(previous, next, doc, record, revoked, historyScopes) {
+    if (previous.isClusterAdmin && !next.isClusterAdmin) return 'reload';
+    if (previous.namespace && previous.namespace !== next.namespace && (revoked || !next.namespace)) return 'reload';
+    if (previous.namespaces === next.namespaces) return;
     const remaining = effectiveBindings(next.namespaces);
+    const reduced = previous.namespaces.filter(member => reducedBinding(member, remaining));
+    if (!reduced.length) return;
     const scope = frameScope(previous, doc, record);
     // A connected live list can apply a removal by message. A cached list or
     // a role downgrade needs a new document before the workspace is revealed.
     const canNarrow = !previous.restoring && !next.restoring && next.namespace === ALL_NAMESPACES &&
         doc && record?.namespace === ALL_NAMESPACES && setDashboardNamespace(new URL(doc.URL)).href === next.href;
     const historical = Array.from(historyScopes?.values() || []);
-    return previous.namespaces.some(member => reducedBinding(member, remaining) &&
-        (historical.some(names => names.has(member.namespace)) || !scope || scope === member.namespace ||
-            (scope === ALL_NAMESPACES && (!canNarrow || remaining.has(member.namespace)))));
+    if (reduced.some(member => historical.some(names => names.has(member.namespace)) || !scope || scope === member.namespace ||
+        (scope === ALL_NAMESPACES && (!canNarrow || remaining.has(member.namespace))))) return 'reload';
+    if (!record?.namespace && !record?.routeNamespace && record?.redirect?.atAnchor()) return 'checkResponses';
 }
 
 function FramedApplication({src, namespace, routeNamespace, retainedNamespace, namespaces, isClusterAdmin,
@@ -817,6 +872,12 @@ function FramedApplication({src, namespace, routeNamespace, retainedNamespace, n
         href: !src || deferStart ? null : href, namespace, namespaces, key: 0,
         isClusterAdmin, restoring, routeNamespace,
     }));
+    const cut = documentState.accessCut;
+    useLayoutEffect(() => {
+        if (cut) cut.redirect.checkResponses(cut.at, () => {
+            if (frame.current === cut.iframe) setReopened(count => count + 1);
+        });
+    }, [cut]);
     // A missing selection can defer a new document. An already-open unscoped
     // document keeps its form state while the menu or memberships recover.
     if ((!src || deferStart) && documentState.href === null) return null;
@@ -835,8 +896,10 @@ function FramedApplication({src, namespace, routeNamespace, retainedNamespace, n
         const doc = frame.current?.contentDocument;
         const record = documents.get(doc || frame.current);
         const next = {href, namespace: tenant, routeNamespace, namespaces, isClusterAdmin, restoring};
-        const replace = mustReloadFrame(documentState, next, doc, record, revoked, frameHistories.get(frame.current)?.scopes);
-        setDocumentState({...next, key: replace ? documentState.key + 1 : documentState.key});
+        const change = frameAccessChange(documentState, next, doc, record, revoked, frameHistories.get(frame.current)?.scopes);
+        const accessCut = change === 'checkResponses' ?
+            {redirect: record.redirect, iframe: frame.current, at: doc.defaultView.performance.now()} : undefined;
+        setDocumentState({...next, accessCut, key: change === 'reload' ? documentState.key + 1 : documentState.key});
     }
     // Keep the document and its browser history if the app is already at the
     // requested URL. A shell-initiated switch still replaces the old tenant.
@@ -971,6 +1034,103 @@ function traverseFrame(iframe, source, contextId, targetHref, listeners = new Ab
     if (!hasFrameEntry) iframe.contentWindow.location.replace(targetHref);
 }
 
+// A redirected editor keeps its launch scope across a browser jump to a
+// target in the same document. An app can also use fragments for its router.
+function scopedRedirect(doc, namespace) {
+    const href = setDashboardNamespace(new URL(doc.URL)).href;
+    const navigation = doc.defaultView.navigation;
+    const anchors = navigation ? new WeakMap() : new Map();
+    const entry = () => navigation?.currentEntry || doc.URL;
+    let revision = 0;
+    let changes;
+    let resources;
+    let accessCut;
+    let editor;
+    let visible = null; // null identifies the original redirected URL.
+    let click;
+    function changed(records) {
+        if (records.some(record => !editor?.contains(record.target))) revision++;
+    }
+    function received(entries) {
+        if (!entries.length) return;
+        revision++;
+        // An in-flight request may still deliver data from the old grants
+        // after the unchanged anchor view passed its access check.
+        if (accessCut && entries.some(entry => entry.startTime <= accessCut.at)) {
+            queueMicrotask(accessCut.retire);
+            accessCut = undefined;
+        }
+    }
+    function viewRevision() {
+        if (changes) changed(changes.takeRecords());
+        if (resources) received(resources.takeRecords());
+        return revision;
+    }
+    const scope = () => visible === null || visible === viewRevision() ? namespace : undefined;
+    doc.addEventListener('click', event => {
+        click = undefined;
+        if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !scope()) return;
+        const link = event.composedPath().find(node => node instanceof doc.defaultView.HTMLAnchorElement);
+        if (!link || link.hasAttribute('download') || (link.target && link.target !== '_self') ||
+            !link.href.includes('#') || link.href.split('#')[0] !== doc.URL.split('#')[0]) return;
+        let name;
+        try { name = decodeURIComponent(link.hash.slice(1)); } catch { return; }
+        if (name) {
+            const target = doc.getElementById(name) ||
+                Array.from(doc.getElementsByName(name)).find(node => node.localName === 'a');
+            // A hidden :target panel can reveal a different view.
+            if (target ? !target.getClientRects().length : name.toLowerCase() !== 'top') return;
+        }
+        // A native hashchange can also render an application view. Reuse
+        // this evidence only while the contents of the document are unchanged.
+        if (!changes) {
+            // A component can render separately fetched data into a shadow
+            // tree or a form value without a mutation on the document.
+            const Observer = doc.defaultView.PerformanceObserver;
+            if (!Observer?.supportedEntryTypes?.includes('resource')) return;
+            resources = new Observer(list => received(list.getEntries()));
+            resources.observe({entryTypes: ['resource']});
+            changes = new MutationObserver(changed);
+            changes.observe(doc, {subtree: true, childList: true, characterData: true, attributes: true});
+            // A controlled input can reflect typing into its DOM. Only the
+            // edit to the control itself belongs to the user's input event.
+            doc.addEventListener('beforeinput', input => {
+                const field = input.target;
+                if (!input.isTrusted || !(field.matches?.('input, textarea') || field.isContentEditable)) return;
+                viewRevision();
+                editor = field;
+                setTimeout(() => { viewRevision(); editor = undefined; }, 0);
+            }, true);
+        }
+        click = {event, link, href: link.href, revision: viewRevision()};
+    }, true);
+    function commit() {
+        if (click && !click.event.defaultPrevented && doc.URL === click.href) {
+            anchors.set(entry(), click.revision);
+        }
+        click = undefined;
+    }
+    if (navigation) {
+        navigation.addEventListener('navigate', event => {
+            if (!event.hashChange || event.navigationType === 'traverse' || event.sourceElement !== click?.link) click = undefined;
+        });
+        navigation.addEventListener('currententrychange', commit, true);
+    } else {
+        doc.defaultView.addEventListener('popstate', commit, true);
+        doc.defaultView.addEventListener('hashchange', commit, true);
+    }
+    return {
+        scope,
+        atAnchor() { return visible != null; },
+        checkResponses(at, retire) {
+            accessCut = {at, retire};
+            if (!scope()) retire();
+        },
+        show(url) { visible = url === href ? null : anchors.get(entry()); },
+        forget(url) { anchors.delete(url); },
+    };
+}
+
 function FrameDocument({frame, documents, routeNamespace, href, namespace, namespaces, verifying, recordNavigation, onHistoryEntry, onTraverse}) {
     const [selections] = useState(() => new Map());
     const [departing] = useState(() => new WeakSet());
@@ -991,7 +1151,7 @@ function FrameDocument({frame, documents, routeNamespace, href, namespace, names
         const final = new URL(response.name);
         if (final.origin !== location.origin || final.href.split('#')[0] !== doc.URL.split('#')[0]) return;
         const record = documents.get(doc) || {};
-        record.redirect = {href: setDashboardNamespace(new URL(doc.URL)).href, namespace: launch.namespace};
+        record.redirect = scopedRedirect(doc, launch.namespace);
         record.routeNamespace = launch.namespace;
         documents.set(doc, record);
     });
@@ -1000,7 +1160,8 @@ function FrameDocument({frame, documents, routeNamespace, href, namespace, names
         if (doc?.location.origin === location.origin && location.pathname.startsWith('/_/') &&
             setDashboardNamespace(new URL(doc.URL)).href === href) {
             const record = documents.get(doc) || {};
-            record.routeNamespace = routeNamespace || (record.redirect?.href === href ? record.redirect.namespace : undefined);
+            record.routeNamespace = routeNamespace;
+            record.redirect?.show(href);
             documents.set(doc, record);
             lastVisible.current = currentDashboardEntry();
             markFrameEntry(contextId);
@@ -1038,7 +1199,7 @@ function FrameDocument({frame, documents, routeNamespace, href, namespace, names
         rememberVisible();
     });
     const rememberHistoryScope = useEffectEvent(onHistoryEntry);
-    useLayoutEffect(() => observeFrameHistory(frame.current, syncPage, rememberHistoryScope), [frame]);
+    useLayoutEffect(() => observeFrameHistory(frame.current, syncPage, rememberHistoryScope, documents), [frame, documents]);
 
     useLayoutEffect(() => {
         const iframe = frame.current;

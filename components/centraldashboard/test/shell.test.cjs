@@ -90,18 +90,49 @@ function serveDashboard(scenario) {
         res.status(scenario.menuStatus || 200).json(scenario.links || links);
     });
     app.get('/api/metrics', (_, res) => res.status(scenario.metricsStatus || 405).json({error: 'Operation not supported'}));
-    app.get('/reports/cluster/', (_, res) => {
+    app.get('/reports/cluster/', async (_, res) => {
         ++scenario.reportRequests;
         const permissions = access();
         const title = permissions.isClusterAdmin ? 'Cluster report' : permissions.namespaces.map(ns => ns.namespace).join(', ');
-        res.set('Cache-Control', 'no-cache').send('<h1>' + title + '</h1><textarea></textarea>');
+        const html = '<h1>' + title + '</h1><textarea></textarea>';
+        res.set('Cache-Control', 'no-cache');
+        if (scenario.holdReport) {
+            const hold = scenario.holdReport;
+            delete scenario.holdReport;
+            hold.title = title;
+            res.type('html').write('<!doctype html>');
+            await hold.untilReleased;
+            return res.end(html);
+        }
+        res.send(html);
     });
     app.get('/workbench/:namespace/', (req, res) => res.redirect('/sessions/' + namespaces.indexOf(req.params.namespace)));
     app.get('/sessions/:id', (req, res) => {
         const ns = namespaces[Number(req.params.id)];
         const allowed = access().namespaces.some(member => member.namespace === ns);
-        res.status(allowed ? 200 : 403).set('Cache-Control', 'no-cache')
-            .send('<output>' + (allowed ? ns : 'Access removed') + '</output><textarea></textarea>');
+        res.status(allowed ? 200 : 403).set('Cache-Control', 'no-cache').send(`
+            <output>${allowed ? ns : 'Access removed'}</output><textarea></textarea>
+            <a href="#notes">Notes</a><h2 id="notes">Notes</h2><a href="#">Top</a>
+            <a href="#report">Report</a><section id="report"></section>
+            <a href="#shadow-report">Report in component</a><section id="shadow-report"></section>
+            <a href="#handled-report">Report via router</a><section id="handled-report"></section>
+            <script>
+                document.querySelector('#shadow-report').attachShadow({mode: 'open'});
+                async function renderReport() {
+                    const section = document.getElementById(location.hash.slice(1));
+                    if (section?.localName !== 'section') return;
+                    const html = await (await fetch('/reports/cluster/')).text();
+                    const report = new DOMParser().parseFromString(html, 'text/html');
+                    (section.shadowRoot || section).textContent = report.querySelector('h1').textContent;
+                }
+                document.querySelector('a[href="#handled-report"]').onclick = event => {
+                    event.preventDefault();
+                    history.pushState(null, '', '#handled-report');
+                    renderReport();
+                };
+                addEventListener('hashchange', renderReport);
+                renderReport();
+            </script>`);
     });
     app.get('/api/activities/:namespace', async (req, res) =>
         res.json(scenario.activities ? await scenario.activities(req.params.namespace) : []));
@@ -680,7 +711,8 @@ async function leaveForCachedBack(page, origin) {
 function waitForFrameText(page, selector, expected) {
     return page.waitForFunction((selector, text) => {
         const frame = document.querySelector('.cd-app-frame');
-        return frame?.getBoundingClientRect().width > 0 && frame.contentDocument?.querySelector(selector)?.textContent === text;
+        const element = frame?.contentDocument?.querySelector(selector);
+        return frame?.getBoundingClientRect().width > 0 && (element?.shadowRoot || element)?.textContent === text;
     }, {}, selector, expected);
 }
 
@@ -817,9 +849,8 @@ async function testFrameEntryLifetime(page, origin, scenario) {
         f.contentWindow.navigation.entries().some(entry => new URL(entry.url).pathname === path), report);
     const otherServer = await serveDashboard(scenario);
     const guide = 'http://127.0.0.1:' + otherServer.address().port + '/reports/history';
-    async function openEditor(entry, pruned) {
+    async function openEditor({opaque, pruned, replace}) {
         const child = await (await page.$(frame)).contentFrame();
-        const opaque = entry.startsWith('opaque');
         const waitForGuide = () => child.waitForFunction(url => location.href === url, {}, guide);
         if (pruned) await waitForEmbeddedApp(page, origin + app, owner);
         else await waitForFrameText(page, 'h1', namespaces.join(', '));
@@ -841,43 +872,77 @@ async function testFrameEntryLifetime(page, origin, scenario) {
         }
         const target = pruned ? app + '/detail' : app;
         await child.evaluate((url, replace) => replace ? location.replace(url) : location.assign(url),
-            origin + target, entry.endsWith('replace'));
+            origin + target, replace);
         await waitForEmbeddedApp(page, origin + target, owner);
-        assert.equal(await reportInHistory(), !opaque && entry.endsWith('assign'), entry);
+        assert.equal(await reportInHistory(), !opaque && !pruned && !replace);
     }
     scenario.links = {menuLinks: [{text: 'Report', link: report}, {text: 'Editor', link: '/app/{ns}'},
         {text: 'Workbench', link: '/workbench/{ns}/'}]};
     let releasePreview;
+    let releaseReport;
     try {
         for (const shortLogin of [false, true]) {
             scenario.omitStatusEmail = shortLogin;
             for (const trigger of ['Retry', 'Back']) {
-                const entries = ['assign', 'replace', 'pruned', 'opaque assign', 'opaque pruned',
-                    'authorized redirect', 'revoked redirect'];
-                if (trigger === 'Retry') entries.push('loading assign', 'loading replace');
+                const entries = [
+                    {name: 'assign', retire: true}, {name: 'replace', replace: true}, {name: 'pruned', pruned: true},
+                    {name: 'opaque assign', opaque: true, retire: true}, {name: 'opaque pruned', opaque: true, pruned: true},
+                    {name: 'authorized redirect', launch: owner}, {name: 'revoked redirect', launch: viewer, retire: true},
+                    {name: 'native heading', launch: owner, fragment: '#notes'}, {name: 'top link', launch: owner, fragment: '#'},
+                    {name: 'revoked heading', launch: viewer, fragment: '#notes', retire: true},
+                    {name: 'hashchange report', launch: owner, fragment: '#report', report: true, retire: true},
+                    {name: 'report finishes after verification', launch: owner, fragment: '#report', report: true,
+                        late: true, retire: true},
+                    {name: 'shadow report', launch: owner, fragment: '#shadow-report', report: true, retire: true},
+                    {name: 'pushState report', launch: owner, fragment: '#handled-report', report: true, retire: true},
+                    {name: 'reachable history', pushes: 1, retire: true}, {name: 'evicted history', pushes: 100},
+                ];
+                if (trigger === 'Retry') entries.push({name: 'loading assign', loading: true, retire: true},
+                    {name: 'loading replace', loading: true, replace: true});
                 for (const entry of entries) {
-                    const redirected = entry.endsWith('redirect');
-                    const pruned = entry.endsWith('pruned');
-                    const loading = entry.startsWith('loading');
-                    const ns = entry === 'revoked redirect' ? viewer : owner;
-                    const start = redirected ? '/workbench/' + ns + '/' : pruned ? app : report;
-                    const draft = entry + ' ' + trigger + (shortLogin ? ' (base)' : ' (current)');
+                    const {launch, loading, fragment, pushes, retire = false} = entry;
+                    const ns = launch || owner;
+                    const start = launch ? '/workbench/' + ns + '/' : entry.pruned ? app : report;
+                    const draft = entry.name + ' ' + trigger + (shortLogin ? ' (base)' : ' (current)');
                     scenario.namespaces = namespaces;
                     scenario.metricsStatus = 503;
                     await page.goto(origin + '/_' + start + '?ns=' + ns, {waitUntil: 'networkidle0'});
                     if (loading) scenario.editorPreview = new Promise(resolve => { releasePreview = resolve; });
-                    if (!redirected) await openEditor(entry, pruned);
+                    if (!launch) await openEditor(entry);
                     await waitForFrameText(page, 'output', ns);
                     const child = await (await page.$(frame)).contentFrame();
                     await child.type('textarea', draft);
                     await page.$eval(frame, f => { window.editorBeforeRefresh = f.contentWindow; });
+                    if (fragment) {
+                        let held, started;
+                        if (entry.late) {
+                            held = {untilReleased: new Promise(resolve => { releaseReport = resolve; })};
+                            scenario.holdReport = held;
+                            started = page.waitForResponse(response => response.url() === origin + report);
+                        }
+                        await child.click('a[href="' + fragment + '"]');
+                        await page.waitForFunction(hash => location.href.endsWith(hash), {}, fragment);
+                        if (entry.late) {
+                            await started;
+                            assert.equal(held.title, namespaces.join(', '), draft);
+                        } else if (entry.report) await waitForFrameText(page, fragment, namespaces.join(', '));
+                    }
+                    if (pushes) {
+                        for (let step = 1; step <= pushes && await reportInHistory(); ++step) {
+                            const hash = '#step-' + step;
+                            await child.evaluate(hash => history.pushState(null, '', hash), hash);
+                            await page.waitForFunction(hash => location.hash === hash, {}, hash);
+                        }
+                        assert.equal(await reportInHistory(), retire, draft);
+                    }
                     if (loading) assert.deepEqual(await child.evaluate(() => [document.readyState, document.body.dataset.connected]),
                         ['interactive', 'true'], draft);
                     await refreshFrameAccess(page, origin, scenario, trigger, [owner]);
-                    await waitForFrameText(page, 'output', entry === 'revoked redirect' ? 'Access removed' : owner);
-                    const kept = !entry.endsWith('assign') && entry !== 'revoked redirect';
+                    if (entry.late) releaseReport();
+                    await waitForFrameText(page, 'output', launch === viewer ? 'Access removed' : owner);
+                    if (entry.report) await waitForFrameText(page, fragment, owner);
                     assert.deepEqual(await page.$eval(frame, f => [f.contentWindow === window.editorBeforeRefresh,
-                        f.contentDocument.querySelector('textarea').value]), [kept, kept ? draft : ''], draft);
+                        f.contentDocument.querySelector('textarea').value]), [!retire, retire ? '' : draft], draft);
                     assert.equal(await reportInHistory(), false, draft);
                     if (loading) {
                         releasePreview();
@@ -890,6 +955,8 @@ async function testFrameEntryLifetime(page, origin, scenario) {
     } finally {
         releasePreview?.();
         delete scenario.editorPreview;
+        releaseReport?.();
+        delete scenario.holdReport;
         const closed = new Promise(resolve => otherServer.close(resolve));
         otherServer.closeAllConnections();
         await closed;
