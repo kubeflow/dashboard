@@ -259,16 +259,21 @@ describe('Workgroup API', () => {
                 };
                 const response = await sendTestRequest(url, headers);
                 expect(response).toEqual(expectedResponse);
+                expect(await sendTestRequest(url + '?identity=email', headers))
+                    .toEqual({...expectedResponse, email: 'test@testdomain.com', access: {
+                        isClusterAdmin: false,
+                        namespaces: [{namespace: 'test', role: 'owner', user: 'test@testdomain.com'}],
+                    }});
                 expect(mockProfilesService.readBindings)
                     .toHaveBeenCalledWith('test@testdomain.com');
                 expect(mockProfilesService.v1RoleClusteradminGet)
                     .toHaveBeenCalledWith('test@testdomain.com');
             });
 
-        it('Should return for an identity aware cluster without a Workgroup', async () => {
+        it('Should return for a cluster admin without a Workgroup', async () => {
             mockProfilesService.v1RoleClusteradminGet
                 .withArgs('test@testdomain.com')
-                .and.returnValue(Promise.resolve({response: null, body: false}));
+                .and.returnValue(Promise.resolve({response: null, body: true}));
             mockProfilesService.readBindings.withArgs('test@testdomain.com')
                 .and.returnValue(Promise.resolve({
                     response: null,
@@ -283,10 +288,38 @@ describe('Workgroup API', () => {
             };
             const response = await sendTestRequest(url, headers);
             expect(response).toEqual(expectedResponse);
+            expect(await sendTestRequest(url + '?identity=email', headers))
+                .toEqual({...expectedResponse, email: 'test@testdomain.com', access: {
+                    isClusterAdmin: true,
+                    namespaces: [],
+                }});
             expect(mockProfilesService.readBindings)
                 .toHaveBeenCalledWith('test@testdomain.com');
             expect(mockProfilesService.v1RoleClusteradminGet)
                 .toHaveBeenCalledWith('test@testdomain.com');
+        });
+
+        it('Should include single-user access when identity is requested', async () => {
+            mockProfilesService.readBindings.withArgs().and.returnValue(Promise.resolve({
+                response: null,
+                body: {bindings: [{
+                    user: {kind: 'user', name: 'owner@testdomain.com'},
+                    referredNamespace: 'test',
+                    roleRef: {apiGroup: '', kind: 'ClusterRole', name: 'admin'},
+                }]},
+            }));
+
+            const response = await sendTestRequest(url + '?identity=email');
+            expect(response).toEqual({
+                user: 'anonymous', email: 'anonymous@kubeflow.org', hasAuth: false,
+                hasWorkgroup: true, registrationFlowAllowed: true,
+                access: {
+                    isClusterAdmin: true,
+                    namespaces: [{namespace: 'test', role: 'contributor', user: 'anonymous@kubeflow.org'}],
+                },
+            });
+            expect(mockProfilesService.v1RoleClusteradminGet).not.toHaveBeenCalled();
+            expect(mockProfilesService.readBindings).toHaveBeenCalledTimes(1);
         });
     });
 

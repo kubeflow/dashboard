@@ -5,7 +5,8 @@ metadata:
 data:
   settings: |-
     {
-      "DASHBOARD_FORCE_IFRAME": true
+      "DASHBOARD_FORCE_IFRAME": true,
+      "theme": "legacy"
     }
   links: |-
     {

@@ -23,6 +23,10 @@
     "plugins": [
         "jasmine"
     ],
+    "overrides": [{
+        "files": ["index.js", "react-shell/*.js"],
+        "parserOptions": {"ecmaVersion": 2022}
+    }],
     "rules": {
         "indent": [
             "error",

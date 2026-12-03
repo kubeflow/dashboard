@@ -1,5 +1,6 @@
 import '@polymer/test-fixture/test-fixture';
 import 'jasmine-ajax';
+import {Chart} from 'chart.js';
 import {flush} from '@polymer/polymer/lib/utils/flush.js';
 
 import './resource-chart';
@@ -39,6 +40,26 @@ describe('Resource Chart', () => {
 
     afterAll(() => {
         jasmine.Ajax.uninstall();
+    });
+
+    it('releases its chart and keeps late data for reconnection', () => {
+        const parent = resourceChart.parentElement;
+        const first = resourceChart._chart;
+        const count = Object.keys(Chart.instances).length;
+
+        resourceChart.remove();
+        expect(Chart.instances[first.id]).toBeUndefined();
+        expect(first.canvas).toBeNull();
+        expect(Object.keys(Chart.instances).length).toBe(count - 1);
+        resourceChart._onResponse({detail: {response: [
+            {label: 'node', timestamp: 1558621807, value: 0.5},
+        ]}});
+        parent.appendChild(resourceChart);
+        const next = resourceChart._chart;
+        expect(next).not.toBe(first);
+        expect(Chart.instances[next.id]).toBe(next);
+        expect(next.data.datasets[0].label).toBe('node');
+        expect(Object.keys(Chart.instances).length).toBe(count);
     });
 
     it('Draws chart from node time-series metrics', async () => {
