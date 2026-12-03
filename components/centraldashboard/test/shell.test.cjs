@@ -96,6 +96,13 @@ function serveDashboard(scenario) {
         const title = permissions.isClusterAdmin ? 'Cluster report' : permissions.namespaces.map(ns => ns.namespace).join(', ');
         res.set('Cache-Control', 'no-cache').send('<h1>' + title + '</h1><textarea></textarea>');
     });
+    app.get('/workbench/:namespace/', (req, res) => res.redirect('/sessions/' + namespaces.indexOf(req.params.namespace)));
+    app.get('/sessions/:id', (req, res) => {
+        const ns = namespaces[Number(req.params.id)];
+        const allowed = access().namespaces.some(member => member.namespace === ns);
+        res.status(allowed ? 200 : 403).set('Cache-Control', 'no-cache')
+            .send('<output>' + (allowed ? ns : 'Access removed') + '</output><textarea></textarea>');
+    });
     app.get('/api/activities/:namespace', async (req, res) =>
         res.json(scenario.activities ? await scenario.activities(req.params.namespace) : []));
     app.get('/api/workgroup/get-contributors/:namespace', (_, res) => res.json([]));
@@ -119,12 +126,17 @@ function serveDashboard(scenario) {
         if (!scenario.notebookLabRedirect) return next();
         res.redirect(req.path.replace(/\/notebooks\/([^/]+)$/, '/lab/tree/$1'));
     });
+    app.get('/editor-preview.svg', async (_, res) => {
+        await scenario.editorPreview;
+        res.type('svg').send('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    });
     app.get(['/jupyter/', '/jupyter/new', '/jupyter/notebook/details/:namespace/:name',
         '/notebook/:namespace/:server/notebooks/:file', '/notebook/:namespace/:server/lab/tree/:file', '/pipeline/',
         '/reports/', '/reports/history', '/app/:namespace', '/app/:namespace/detail',
         '/katib/*', '/kserve-endpoints/*', '/models/*'],
         (req, res) => res.send(`<!doctype html>
         <a href="#/details">Details</a><a id="team">Team</a><output></output><textarea aria-label="Draft"></textarea>
+        ${scenario.editorPreview && req.path.startsWith('/app/') ? '<img src="/editor-preview.svg">' : ''}
         ${scenario.notebookPreview && req.path === '/jupyter/new' ? '<img src="' + scenario.notebookPreview + '">' : ''}
         ${scenario.notebookRouter && req.path === '/jupyter/' ? `
             <a data-notebook="list" href="/jupyter/">Notebooks</a>
@@ -745,6 +757,19 @@ async function testStartupPermissions(page, origin, scenario) {
     }
 }
 
+async function refreshFrameAccess(page, origin, scenario, trigger, memberships) {
+    if (trigger === 'Back') await leaveForCachedBack(page, origin);
+    scenario.namespaces = memberships;
+    delete scenario.metricsStatus;
+    const verified = page.waitForResponse(r => r.url().endsWith('/workgroup/env-info'));
+    if (trigger === 'Back') await page.evaluate(() => history.back());
+    else await page.click('.cd-error button');
+    assert.deepEqual((await (await verified).json()).namespaces.map(ns => ns.namespace), memberships);
+    await page.waitForSelector('select option[value="' + namespaces[1] + '"]', {hidden: !memberships.includes(namespaces[1])});
+    await page.waitForSelector('.cd-error', {hidden: true});
+    if (trigger === 'Back') assert.equal(await page.evaluate(() => window.cachedApp), true);
+}
+
 async function testVerifiedFrameAccess(page, origin, scenario) {
     const [owner] = namespaces;
     const report = '/reports/cluster/';
@@ -770,18 +795,8 @@ async function testVerifiedFrameAccess(page, origin, scenario) {
                     await page.goto(origin + '/_' + path + '?ns=' + encodeURIComponent(scope || owner), {waitUntil: 'networkidle0'});
                     await waitForFrameText(page, selector, content(namespaces));
                     await page.frames().find(frame => frame.url() === origin + path).type('textarea', draft);
-                    if (trigger === 'Back') await leaveForCachedBack(page, origin);
-
-                    if (removeNamespace) scenario.namespaces = [owner];
-                    delete scenario.metricsStatus;
-                    const verified = page.waitForResponse(r => r.url().endsWith('/workgroup/env-info'));
-                    if (trigger === 'Back') await page.evaluate(() => history.back());
-                    else await page.click('.cd-error button');
-                    assert.deepEqual((await (await verified).json()).namespaces.map(ns => ns.namespace), scenario.namespaces, context);
-                    await page.waitForSelector('.cd-error', {hidden: true});
-                    await page.waitForSelector('select option[value="' + namespaces[1] + '"]', {hidden: removeNamespace});
+                    await refreshFrameAccess(page, origin, scenario, trigger, removeNamespace ? [owner] : namespaces);
                     await waitForFrameText(page, selector, content(scenario.namespaces));
-                    if (trigger === 'Back') assert.equal(await page.evaluate(() => window.cachedApp), true, context);
                     assert.equal(await page.$eval('.cd-app-frame', f => f.contentDocument.querySelector('textarea').value),
                         expectedLoads === 1 ? draft : '', context);
                     assert.equal(scenario[counter], expectedLoads, context);
@@ -790,6 +805,95 @@ async function testVerifiedFrameAccess(page, origin, scenario) {
         }
     } finally {
         for (const key of ['links', 'omitStatusEmail', 'namespaces', 'metricsStatus', 'reportRequests', 'notebookRequests']) delete scenario[key];
+    }
+}
+
+async function testFrameEntryLifetime(page, origin, scenario) {
+    const [owner, viewer] = namespaces;
+    const report = '/reports/cluster/';
+    const app = '/app/' + owner;
+    const frame = '.cd-app-frame';
+    const reportInHistory = () => page.$eval(frame, (f, path) =>
+        f.contentWindow.navigation.entries().some(entry => new URL(entry.url).pathname === path), report);
+    const otherServer = await serveDashboard(scenario);
+    const guide = 'http://127.0.0.1:' + otherServer.address().port + '/reports/history';
+    async function openEditor(entry, pruned) {
+        const child = await (await page.$(frame)).contentFrame();
+        const opaque = entry.startsWith('opaque');
+        const waitForGuide = () => child.waitForFunction(url => location.href === url, {}, guide);
+        if (pruned) await waitForEmbeddedApp(page, origin + app, owner);
+        else await waitForFrameText(page, 'h1', namespaces.join(', '));
+        if (opaque) {
+            await child.evaluate(url => location.assign(url), guide);
+            await waitForGuide();
+            assert.equal(await page.$eval(frame, f => f.contentDocument), null);
+        }
+        if (pruned) {
+            await child.evaluate(url => location.assign(url), origin + report);
+            await waitForFrameText(page, 'h1', namespaces.join(', '));
+            await child.evaluate(() => history.back());
+            if (opaque) {
+                await waitForGuide();
+                await child.evaluate(() => history.back());
+            }
+            await waitForEmbeddedApp(page, origin + app, owner);
+            assert.equal(await reportInHistory(), !opaque, 'Forward entries are visible up to the origin boundary');
+        }
+        const target = pruned ? app + '/detail' : app;
+        await child.evaluate((url, replace) => replace ? location.replace(url) : location.assign(url),
+            origin + target, entry.endsWith('replace'));
+        await waitForEmbeddedApp(page, origin + target, owner);
+        assert.equal(await reportInHistory(), !opaque && entry.endsWith('assign'), entry);
+    }
+    scenario.links = {menuLinks: [{text: 'Report', link: report}, {text: 'Editor', link: '/app/{ns}'},
+        {text: 'Workbench', link: '/workbench/{ns}/'}]};
+    let releasePreview;
+    try {
+        for (const shortLogin of [false, true]) {
+            scenario.omitStatusEmail = shortLogin;
+            for (const trigger of ['Retry', 'Back']) {
+                const entries = ['assign', 'replace', 'pruned', 'opaque assign', 'opaque pruned',
+                    'authorized redirect', 'revoked redirect'];
+                if (trigger === 'Retry') entries.push('loading assign', 'loading replace');
+                for (const entry of entries) {
+                    const redirected = entry.endsWith('redirect');
+                    const pruned = entry.endsWith('pruned');
+                    const loading = entry.startsWith('loading');
+                    const ns = entry === 'revoked redirect' ? viewer : owner;
+                    const start = redirected ? '/workbench/' + ns + '/' : pruned ? app : report;
+                    const draft = entry + ' ' + trigger + (shortLogin ? ' (base)' : ' (current)');
+                    scenario.namespaces = namespaces;
+                    scenario.metricsStatus = 503;
+                    await page.goto(origin + '/_' + start + '?ns=' + ns, {waitUntil: 'networkidle0'});
+                    if (loading) scenario.editorPreview = new Promise(resolve => { releasePreview = resolve; });
+                    if (!redirected) await openEditor(entry, pruned);
+                    await waitForFrameText(page, 'output', ns);
+                    const child = await (await page.$(frame)).contentFrame();
+                    await child.type('textarea', draft);
+                    await page.$eval(frame, f => { window.editorBeforeRefresh = f.contentWindow; });
+                    if (loading) assert.deepEqual(await child.evaluate(() => [document.readyState, document.body.dataset.connected]),
+                        ['interactive', 'true'], draft);
+                    await refreshFrameAccess(page, origin, scenario, trigger, [owner]);
+                    await waitForFrameText(page, 'output', entry === 'revoked redirect' ? 'Access removed' : owner);
+                    const kept = !entry.endsWith('assign') && entry !== 'revoked redirect';
+                    assert.deepEqual(await page.$eval(frame, f => [f.contentWindow === window.editorBeforeRefresh,
+                        f.contentDocument.querySelector('textarea').value]), [kept, kept ? draft : ''], draft);
+                    assert.equal(await reportInHistory(), false, draft);
+                    if (loading) {
+                        releasePreview();
+                        delete scenario.editorPreview;
+                        await page.waitForFunction(() => document.querySelector('.cd-app-frame')?.contentDocument?.readyState === 'complete');
+                    }
+                }
+            }
+        }
+    } finally {
+        releasePreview?.();
+        delete scenario.editorPreview;
+        const closed = new Promise(resolve => otherServer.close(resolve));
+        otherServer.closeAllConnections();
+        await closed;
+        for (const key of ['links', 'omitStatusEmail', 'namespaces', 'metricsStatus']) delete scenario[key];
     }
 }
 
@@ -1478,6 +1582,7 @@ async function main() {
         await testNamespacedLinks(page, origin, scenario);
         await testStartupPermissions(page, origin, scenario);
         await testVerifiedFrameAccess(page, origin, scenario);
+        await testFrameEntryLifetime(page, origin, scenario);
         await testUnselectedNamespace(page, origin, scenario);
         await testRemovedNamespace(page, origin, scenario);
         await testHomeCardRoutes(page, origin, scenario);

@@ -51,11 +51,12 @@ describe('Modern dashboard home', () => {
             .toContain('resource_reference_key.id=team-b');
     });
 
-    it('opens documentation email links without embedding them as shortcuts', () => {
+    it('opens email links only from documentation', () => {
         const email = {key: 'support', text: 'Email support',
             link: 'mailto:support@example.org?subject=Dashboard%20help'};
         render({quickLinks: [email], documentationItems: [email]});
-        const [shortcut, documentation] = container.querySelectorAll('.home-link');
+        const [shortcut, documentation] =
+            container.querySelectorAll('.home-link');
         expect(shortcut.hasAttribute('href')).toBe(false);
         expect(documentation.getAttribute('href')).toBe(email.link);
     });

@@ -11,7 +11,7 @@ describe('Modern dashboard navigation', () => {
         {namespace: 'second', role: 'viewer'},
     ];
 
-    it('keeps recent app routes when a capped history branches after Back', () => {
+    it('keeps recent routes when capped history branches after Back', () => {
         const entries = new Map();
         recordFramePush(entries, 'first', '/list', undefined, 2);
         recordFramePush(entries, 'second', '/first', entries.get('first'), 3);
@@ -20,7 +20,8 @@ describe('Modern dashboard navigation', () => {
         expect(entries.get('third').ancestor.href).toBe('/first');
         expect(entries.get('third').ancestor.ancestor).toBeUndefined();
 
-        recordFramePush(entries, 'alternative', '/second', entries.get('second'), 3);
+        recordFramePush(entries, 'alternative', '/second',
+            entries.get('second'), 3);
         expect(entries.has('third')).toBe(false);
         expect(entries.get('alternative').ancestor.href).toBe('/first');
         expect(entries.get('alternative').ancestor.ancestor).toBeUndefined();
