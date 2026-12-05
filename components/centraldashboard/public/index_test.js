@@ -8,3 +8,6 @@ testsContext.keys().forEach(testsContext);
 
 // Manually include the library_test file
 import './library_test.js';
+
+import './react-shell/home_test.js';
+import './react-shell/navigation_test.js';

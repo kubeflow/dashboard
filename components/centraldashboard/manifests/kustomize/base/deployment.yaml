@@ -46,6 +46,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+          volumeMounts:
+            - name: dashboard-settings
+              mountPath: /etc/kubeflow/dashboard
+              readOnly: true
           securityContext:
             runAsNonRoot: true
             allowPrivilegeEscalation: false
@@ -55,4 +59,12 @@ spec:
             capabilities:
               drop:
                 - ALL
+      volumes:
+        - name: dashboard-settings
+          configMap:
+            name: dashboard-config
+            optional: true
+            items:
+              - key: settings
+                path: settings
       serviceAccountName: dashboard

@@ -108,6 +108,43 @@ styleElement.innerHTML = `
             --paper-progress-active-color: #669df6;
             --paper-progress-container-color: #f1f3f4;
         }
+        :host([data-theme="modern"]) paper-card {
+            box-sizing: border-box;
+            overflow: hidden;
+            padding-bottom: 0;
+            border: 1px solid var(--border, #e3e5ec);
+            border-radius: 12px;
+            box-shadow: var(--shadow-card);
+            --paper-card-background-color: var(--card, white);
+            --paper-card-header-color: var(--foreground, #15171e);
+            --paper-card-header: {
+                font-family: var(--font-sans, system-ui);
+                padding: 0;
+            };
+            --paper-card-header-text: {
+                padding: 0 18px;
+                font-size: 16px;
+                font-weight: 600;
+                line-height: 24px;
+            };
+        }
+        :host([data-theme="modern"]) paper-icon-item {
+            font-family: var(--font-sans, system-ui);
+            font-size: 14px;
+            color: var(--foreground, #15171e);
+            border-top: 1px solid var(--border, #e3e5ec);
+        }
+        :host([data-theme="modern"]) [secondary] {
+            color: var(--muted-foreground, #626979);
+            font-size: 12px;
+        }
+        :host([data-theme="modern"]) #message {
+            margin: 0;
+            padding: 12px 18px;
+            border-top: 1px solid var(--border, #e3e5ec);
+            color: var(--muted-foreground, #626979);
+            font: 400 13px/20px var(--font-sans, system-ui);
+        }
         #message {
             color: var(--google-grey-500);
             font-style: italic;

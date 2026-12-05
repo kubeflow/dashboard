@@ -3,6 +3,7 @@ import express, {Request, Response} from 'express';
 import {resolve} from 'path';
 
 import {Api, apiError} from './api';
+import {dashboardPage} from './dashboard_page';
 import {attachUser} from './attach_user_middleware';
 import {DefaultApi} from './clients/profile_controller';
 import {WorkgroupApi} from './api_workgroup';
@@ -63,7 +64,10 @@ async function main() {
   }
 
   app.use(express.json());
-  app.use(express.static(frontEnd));
+  const serveDashboard = dashboardPage(frontEnd,
+      process.env.DASHBOARD_SETTINGS_FILE || '/etc/kubeflow/dashboard/settings');
+  app.get(['/', '/index.html'], serveDashboard);
+  app.use(express.static(frontEnd, {index: false}));
   app.use(attachUser(USERID_HEADER, USERID_PREFIX));
   app.get('/debug', (req: Request, res: Response) => {
     res.json({
@@ -93,9 +97,7 @@ async function main() {
       code: 404,
     })
   );
-  app.get('/*', (_: express.Request, res: express.Response) => {
-    res.sendFile(resolve(frontEnd, 'index.html'));
-  });
+  app.get('/*', serveDashboard);
   app.listen(
       port,
       () => console.info(`Server listening on port http://localhost:${port} (in ${codeEnvironment} mode)`));
