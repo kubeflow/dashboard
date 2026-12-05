@@ -399,7 +399,12 @@ describe('Workgroup API', () => {
 
         beforeEach(() => {
             mockProfilesService = jasmine.createSpyObj<DefaultApi>(['createBinding', 'deleteBinding']);
-            const api = newAPI();
+            const api = new WorkgroupApi(
+                mockProfilesService,
+                mockK8sService,
+                registrationFlowAllowed,
+                header.goog,
+            );
             api.getContributors = async () => ['test'];
 
             testApp = express();
@@ -452,6 +457,14 @@ describe('Workgroup API', () => {
                 }
             }, jasmine.anything());
             expect(mockProfilesService.deleteBinding).not.toHaveBeenCalled();
+        });
+        it('Should forward only auth headers to the Profiles service', async () => {
+            await sendTestRequest(
+                url('add'), {...headers, 'x-unrelated': 'value'}, 200, 'post', requestBody);
+            const [, options] = mockProfilesService.createBinding.calls.mostRecent().args;
+            const forwarded = Object.keys((options as {headers: {}}).headers);
+            expect(forwarded).toContain(header.goog.toLowerCase());
+            expect(forwarded).not.toContain('x-unrelated');
         });
         it('Should successfully remove a contributor', async () => {
             const response = await sendTestRequest(url('remove'), {...headers, 'Transfer-Encoding': 'chunked'}, 200, 'delete', requestBody);
