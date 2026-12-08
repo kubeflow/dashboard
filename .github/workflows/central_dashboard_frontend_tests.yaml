@@ -30,4 +30,7 @@ jobs:
         run: |
           cd components/centraldashboard
           npm install
-          CHROMIUM_BIN=$(which chrome) npm run test
+          export CHROME_BIN="$(which chrome)"
+          npm run coverage
+          npm run build
+          npm run test-shell

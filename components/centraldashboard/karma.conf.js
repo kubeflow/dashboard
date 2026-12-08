@@ -7,22 +7,19 @@ webpackConfig.devtool = 'inline-source-map';
 // where dist/public does not exist yet.
 delete webpackConfig.output;
 webpackConfig.plugins = webpackConfig.plugins.filter(
-    (plugin) => plugin.constructor.name !== 'CleanWebpackPlugin'
+    // Karma serves its own runner. Keep the production index intact.
+    (plugin) => !['CleanWebpackPlugin', 'HtmlWebpackPlugin'].includes(plugin.constructor.name)
 );
 
-// Add istanbul instrumentation via babel plugin for coverage
-const babelRule = webpackConfig.module.rules.find(
-    (rule) => rule.use && rule.use.loader === 'babel-loader'
-);
-if (babelRule) {
-    babelRule.use.options.plugins = (babelRule.use.options.plugins || [])
-        .concat([[
-            'istanbul',
-            {
-                include: ['public/**/*.js'],
-                exclude: ['public/**/*_test.js'],
-            },
-        ]]);
+// The production bundle has separate Babel rules for Polymer JS and React JSX.
+for (const rule of webpackConfig.module.rules) {
+    if (!rule.use || rule.use.loader !== 'babel-loader') continue;
+    const options = rule.use.options;
+    options.plugins = [...(options.plugins || []), ['istanbul', {
+        include: ['public/**/*.{js,jsx}'],
+        exclude: ['public/**/*_test.{js,jsx}'],
+        extension: ['.js', '.jsx'],
+    }]];
 }
 
 module.exports = (config) => config.set({
@@ -53,10 +50,11 @@ module.exports = (config) => config.set({
     webpackMiddleware: {stats: 'errors-only'},
     reporters: ['progress', 'kjhtml'],
     coverageIstanbulReporter: {
-        'reports': ['html', 'text'],
+        'reports': ['html', 'text', 'json-summary'],
         'fixWebpackSourcePaths': true,
         'skipFilesWithNoCoverage': false,
         'report-config': {
+            'json-summary': {file: 'public/coverage-summary.json'},
             html: {
                 subdir: 'public',
             },

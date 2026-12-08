@@ -77,6 +77,22 @@ module.exports = {
     module: {
         rules: COMPONENT_RULES.concat([
             {
+                test: /\.jsx$/,
+                include: resolve(SRC, 'react-shell'),
+                use: {
+                    loader: 'babel-loader',
+                    options: {
+                        presets: [['@babel/preset-react', {runtime: 'automatic'}]],
+                    },
+                },
+            },
+            {
+                test: /\.woff2$/,
+                include: resolve(SRC, 'react-shell', 'fonts'),
+                type: 'asset/resource',
+                generator: {filename: 'fonts/[name].[contenthash:8][ext]'},
+            },
+            {
                 test: /\.css$/,
                 exclude: COMPONENTS,
                 use: [

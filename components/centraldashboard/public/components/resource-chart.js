@@ -220,9 +220,15 @@ class ResourceChart extends PolymerElement {
     /**
      * Instantiates the Chart object using the canvas context.
      */
-    ready() {
-        super.ready();
+    connectedCallback() {
+        super.connectedCallback();
         this._chart = new Chart(this.$.chart, this._chartOptions);
+    }
+
+    disconnectedCallback() {
+        super.disconnectedCallback();
+        this._chart.destroy();
+        this._chart = null;
     }
 
     _refresh() {
@@ -256,8 +262,14 @@ class ResourceChart extends PolymerElement {
             };
         }
         this.$['chart-container'].removeAttribute('hidden');
-        this._chart.resize();
-        this._chart.update();
+        /*
+         * A response can arrive after navigation removes the widget. Retain
+         * the data for reconnection and redraw only while a chart is mounted.
+         */
+        if (this._chart) {
+            this._chart.resize();
+            this._chart.update();
+        }
     }
 
     /**

@@ -3,6 +3,41 @@
 This component serves as the landing page and central dashboard for Kubeflow
 deployments. It provides a jump-off point to all other facets of the platform.
 
+## Choosing the Dashboard appearance
+
+The existing Polymer dashboard is the default. Platform owners can enable the
+React shell by editing the JSON in the `settings` key of the `dashboard-config`
+ConfigMap. For example, the default settings with the modern shell enabled are
+
+```json
+{
+  "DASHBOARD_FORCE_IFRAME": true,
+  "theme": "modern"
+}
+```
+
+Keep any other settings in the ConfigMap and apply it through your usual
+deployment process. Once Kubernetes has updated the mounted file, refresh the
+page to see the new appearance. Set `theme` to `legacy` to switch back.
+Missing or invalid settings and unrecognized theme values use the legacy shell.
+
+The Dashboard Deployment mounts the ConfigMap's `settings` key read-only at
+`/etc/kubeflow/dashboard/settings`. When using a custom ConfigMap name, set
+both the Deployment's `DASHBOARD_CONFIGMAP` environment variable and the
+`dashboard-settings` volume's `configMap.name` to that name. For local
+testing of theme selection, run `npm run build`, then start the Express
+server with `DASHBOARD_SETTINGS_FILE=/path/to/settings.json npm start` and
+open `http://localhost:8082`. The file contains the same JSON as the
+`settings` key. The server includes the selected theme in the initial HTML.
+
+Both appearances use the Dashboard backend and the links configured by the platform
+owner. The modern shell hosts the existing Kubeflow applications in iframes and
+uses the existing widgets for registration, contributor management, activity,
+notebooks, and resource charts. Its recent pipelines and runs cards use the
+native Pipelines v2 API, with support for v2beta1 and v1beta1 installations.
+
+[Legacy appearance](docs/themes/legacy.png) · [Modern appearance](docs/themes/modern.png)
+
 ## Building and Deploying
 
 The build artifact of this folder is a Docker container image that hosts the
@@ -32,14 +67,14 @@ kubectl --record deployment.apps/dashboard \
 
 ### Getting Started
 
-Make sure you have installed node 16!
+Use Node.js 22, as in the Dashboard container and CI.
 
 1. We STRONGLY recommend using [nvm](https://github.com/nvm-sh/nvm):
      - Uninstall any Homebrew versions with `brew uninstall node` (or `node@XX`)
      - Install `nvm` with `curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash`
-     - Install node `16` with `nvm install 16`
-     - Use node `16` with `nvm use 16`
-     - Set node `16` as the default with `nvm alias default 16`
+     - Install node `22` with `nvm install 22`
+     - Use node `22` with `nvm use 22`
+     - Set node `22` as the default with `nvm alias default 22`
 2. Run `cd components/centraldashboard`
 3. Run `npm install` to install npm dependencies
 4. Run `npm run dev` to start the development server, this will:
@@ -74,6 +109,10 @@ templating for external markup. See [main-page.js](public/components/main-page.j
 for an example.
 
 ### Testing
+
+Run `npm test` for the client and server suites. Run `npm run build` and then
+`npm run test-shell` to exercise both appearances against the production
+bundles. Set `CHROME_BIN` to a current Chrome executable before running the shell tests.
 
 When introducing new changes, you should ensure that your code is tested. By
 convention, tests should reside in the same directory as the code under test and

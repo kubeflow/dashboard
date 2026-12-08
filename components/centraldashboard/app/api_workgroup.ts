@@ -25,6 +25,8 @@ interface AddOrRemoveContributorRequest {
 
 interface HasWorkgroupResponse {
     user: string;
+    email?: string;
+    access?: WorkgroupInfo;
     hasAuth: boolean;
     hasWorkgroup: boolean;
     registrationFlowAllowed: boolean;
@@ -305,21 +307,21 @@ export class WorkgroupApi {
     routes() {return Router()
         .get('/exists', async (req: Request, res: Response) => {
             try {
+                const access = req.user.hasAuth ? await this.getWorkgroupInfo(req.user) : {
+                    isClusterAdmin: true,
+                    namespaces: await this.getAllWorkgroups(req.user.email),
+                };
                 const response: HasWorkgroupResponse = {
                     hasAuth: req.user.hasAuth,
                     user: req.user.username,
-                    hasWorkgroup: false,
+                    hasWorkgroup: req.user.hasAuth ?
+                        access.namespaces.some((binding) => binding.role === 'owner') :
+                        access.namespaces.length > 0,
                     registrationFlowAllowed: this.registrationFlowAllowed,
                 };
-                if (req.user.hasAuth) {
-                    const workgroup = await this.getWorkgroupInfo(
-                        req.user,
-                    );
-                    response.hasWorkgroup = !!(workgroup.namespaces || [])
-                        .find((w) => w.role === 'owner');
-                } else {
-                    // Basic auth workgroup condition
-                    response.hasWorkgroup = !!(await this.getAllWorkgroups(req.user.username)).length;
+                if (req.query.identity === 'email') {
+                    response.email = req.user.email;
+                    response.access = access;
                 }
                 res.json(response);
             } catch (err) {

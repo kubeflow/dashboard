@@ -1,0 +1,173 @@
+@font-face {
+    font-family: 'Public Sans';
+    font-weight: 400;
+    font-display: swap;
+    src: url('./fonts/public-sans-400.woff2') format('woff2');
+}
+@font-face {
+    font-family: 'Public Sans';
+    font-weight: 500;
+    font-display: swap;
+    src: url('./fonts/public-sans-500.woff2') format('woff2');
+}
+@font-face {
+    font-family: 'Public Sans';
+    font-weight: 600;
+    font-display: swap;
+    src: url('./fonts/public-sans-600.woff2') format('woff2');
+}
+.cd-shell {
+    --background: #f5f6f9;
+    --card: #fff;
+    --muted: #f0f1f5;
+    --border: #e3e5ec;
+    --foreground: #15171e;
+    --foreground-2: #4a4f5c;
+    --muted-foreground: #626979;
+    --primary: #2563d9;
+    --primary-soft: #e7eefc;
+    --shadow-card: 0 1px 2px rgb(20 24 40 / 6%), 0 8px 24px -12px rgb(20 24 40 / 12%);
+    --font-sans: 'Public Sans', system-ui, sans-serif;
+    position: relative;
+    display: grid;
+    grid-template-columns: 236px minmax(0, 1fr);
+    height: 100dvh;
+    width: 100%;
+    overflow: hidden;
+    background: var(--background);
+    color: var(--foreground);
+    font: 14px/1.5 var(--font-sans);
+}
+.cd-shell *, .cd-shell *::before, .cd-shell *::after { box-sizing: border-box }
+.cd-shell a { color: inherit; text-decoration: none }
+.cd-shell button, .cd-shell select { font: inherit }
+.cd-shell :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px }
+.cd-sidebar {
+    background: var(--card);
+    color: var(--foreground-2);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+    border-right: 1px solid var(--border);
+}
+.cd-brand {
+    display: flex;
+    align-items: center;
+    flex: 0 0 56px;
+    gap: 8px;
+    padding: 0 20px;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 24px;
+}
+.cd-sidebar .cd-brand { color: var(--foreground) }
+.cd-sidebar nav { display: grid; gap: 4px; padding: 12px 10px }
+.cd-sidebar nav a, .cd-sidebar summary {
+    display: flex;
+    align-items: center;
+    min-height: 36px;
+    gap: 12px;
+    border-radius: 8px;
+    padding: 0 9px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+}
+.cd-sidebar :is(a, summary):hover { background: var(--muted) }
+.cd-sidebar [aria-current] { background: var(--primary-soft); color: var(--primary) }
+.cd-sidebar hr { width: 100%; border: 0; border-top: 1px solid var(--border); margin: 12px 0 }
+.cd-sidebar summary { list-style: none }
+.cd-sidebar summary::-webkit-details-marker { display: none }
+.cd-sidebar summary::after { content: '▸'; margin-left: auto }
+.cd-sidebar details[open] > summary::after { content: '▾' }
+.cd-sidebar details a { margin-left: 20px }
+.cd-shell iron-icon { --iron-icon-width: 18px; --iron-icon-height: 18px; flex-shrink: 0 }
+.cd-sidebar a iron-icon:last-child:not(:first-child) { --iron-icon-width: 13px; --iron-icon-height: 13px }
+.cd-sidebar footer {
+    margin-top: auto;
+    padding: 16px 20px;
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--muted-foreground);
+    overflow-wrap: anywhere;
+}
+.cd-workspace, .cd-main { min-width: 0; min-height: 0; display: flex; flex-direction: column }
+.cd-toolbar {
+    flex: 0 0 64px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    padding: 0 24px;
+}
+.cd-toolbar > iron-icon { color: var(--primary) }
+.cd-toolbar label { color: var(--muted-foreground); font-size: 11px; min-width: 0 }
+.cd-toolbar select {
+    display: block;
+    max-width: 100%;
+    border: 0;
+    color: var(--foreground);
+    background: var(--card);
+    font-size: 13px;
+    font-weight: 500;
+}
+.cd-logout, .cd-menu {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+}
+.cd-logout { margin-left: auto }
+.cd-logout:hover, .cd-menu:hover { background: var(--muted) }
+.cd-menu { border: 0; color: inherit; background: transparent; cursor: pointer }
+.cd-menu, .cd-backdrop { display: none }
+.cd-main { flex: 1; overflow: auto; position: relative }
+.cd-title { min-height: 52px; padding: 8px 16px; display: flex; align-items: center }
+.cd-title h1 { margin: 0; font-size: 22px; line-height: 30px; font-weight: 600; letter-spacing: -.025em }
+.cd-tabs { display: flex; gap: 24px; margin: 0 16px; border-bottom: 1px solid var(--border) }
+.cd-tabs a { padding: 8px 0; color: var(--foreground-2); font-weight: 500 }
+.cd-tabs [aria-current] { border-bottom: 2px solid var(--primary); color: var(--primary) }
+.cd-error, .cd-main > p { padding: 12px 16px; margin: 0 }
+.cd-main > p a { color: var(--primary); text-decoration: underline }
+.cd-error { background: #fbe8e7; color: #86231f }
+.cd-main > activity-view, .cd-main > dashboard-contributor-summary, .cd-main > .cd-app-frame {
+    flex: 1; min-height: 0;
+}
+.cd-main > activity-view { display: flex }
+.cd-main > dashboard-contributor-summary, .cd-main > .cd-app-frame { display: block }
+.cd-main > .cd-app-frame { width: 100%; border: 0 }
+.cd-main > dashboard-contributor-summary { position: relative }
+dashboard-contributor-summary > article { margin-top: 1.5em }
+@media (max-width: 1100px) {
+    .cd-shell { grid-template-columns: minmax(0, 1fr) }
+    .cd-sidebar { display: none }
+    .cd-menu { display: grid }
+    .cd-drawer-open .cd-sidebar {
+        display: flex; position: absolute; inset: 0 auto 0 0; width: min(236px, 80vw); z-index: 3;
+    }
+    .cd-drawer-open .cd-backdrop {
+        display: block; position: absolute; inset: 0; z-index: 2; border: 0;
+        background: rgb(20 34 56 / 40%);
+    }
+}
+@media (max-width: 600px) {
+    .cd-toolbar { padding: 0 8px; gap: 6px }
+}
+.cd-close {
+    position: absolute;
+    top: 10px;
+    right: 8px;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border: 0;
+    border-radius: 8px;
+    color: inherit;
+    background: var(--card);
+    cursor: pointer;
+}
+.cd-close:hover { background: var(--muted) }
