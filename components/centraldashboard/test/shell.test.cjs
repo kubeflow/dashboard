@@ -1119,7 +1119,7 @@ async function testHomeCardRoutes(page, origin, scenario) {
     const notebook = '/notebook/' + first + '/demo/notebooks/sample-%7Bns%7D.ipynb';
     scenario.menuStatus = 503;
     for (const [card, name, path, labRedirect = false] of [
-        ['pipelines-card[artifact-type="runs"]', 'training-run-024', '/pipeline/#/runs/details/0'],
+        ['section[aria-label="Recent Pipeline Runs"]', 'training-run-024', '/pipeline/#/runs/details/0'],
         ['notebooks-card', 'sample-{ns}.ipynb', notebook],
         ['notebooks-card', 'sample-{ns}.ipynb', notebook.replace('/notebooks/', '/lab/tree/'), true],
     ]) {
@@ -1127,7 +1127,7 @@ async function testHomeCardRoutes(page, origin, scenario) {
         await page.goto(origin + '/?ns=' + first);
         await visibleText(page, 'Retry');
         await visibleText(page, name);
-        await page.$eval(card, el => el.shadowRoot.querySelector('iframe-link').shadowRoot.querySelector('a').click());
+        await page.$eval(card, el => (el.querySelector('a') || el.shadowRoot.querySelector('iframe-link').shadowRoot.querySelector('a')).click());
         await waitForEmbeddedApp(page, origin + path, first);
         if (labRedirect) assert.equal(new URL(page.url()).pathname, '/_' + path);
     }

@@ -20,6 +20,11 @@
 .dashboard-home .home-links {
     overflow: hidden;
 }
+.dashboard-home .home-links p[role="status"] {
+    margin: 0;
+    padding: 0 18px 16px;
+    color: var(--muted-foreground, #626979);
+}
 .dashboard-home h2 {
     display: flex;
     align-items: center;

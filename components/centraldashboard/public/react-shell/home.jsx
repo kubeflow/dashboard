@@ -1,7 +1,7 @@
 import React from 'react';
 import '../components/resources/kubeflow-icons.js';
 import '../components/notebooks-card.js';
-import '../components/pipelines-card.js';
+import RecentPipelines from './recent-pipelines.jsx';
 import '../components/resource-chart.js';
 import {getGCPData} from '../components/resources/cloud-platform-data.js';
 import {dashboardHref} from './navigation.js';
@@ -56,10 +56,8 @@ export default function Home({namespace, platformInfo, quickLinks = [],
         </div>
         <div className="home-column" key={namespace}>
             <notebooks-card data-theme="modern" namespace={namespace}/>
-            <pipelines-card data-theme="modern" heading="Recent Pipelines"
-                artifact-type="pipelines" namespace={namespace}/>
-            <pipelines-card data-theme="modern" heading="Recent Pipeline Runs"
-                artifact-type="runs" namespace={namespace}/>
+            <RecentPipelines type="pipelines" namespace={namespace}/>
+            <RecentPipelines type="runs" namespace={namespace}/>
         </div>
         <div className="home-column">
             {platform && <LinksCard title={platform.title} logo={platform.logo}

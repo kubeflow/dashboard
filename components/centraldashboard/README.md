@@ -32,8 +32,9 @@ open `http://localhost:8082`. The file contains the same JSON as the
 
 Both appearances use the Dashboard backend and the links configured by the platform
 owner. The modern shell hosts the existing Kubeflow applications in iframes and
-uses the existing widgets for registration, contributor management, activity, and
-live resource cards.
+uses the existing widgets for registration, contributor management, activity,
+notebooks, and resource charts. Its recent pipelines and runs cards use the
+native Pipelines v2 API, with support for v2beta1 and v1beta1 installations.
 
 [Legacy appearance](docs/themes/legacy.png) · [Modern appearance](docs/themes/modern.png)
 
