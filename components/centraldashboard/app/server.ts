@@ -35,6 +35,7 @@ const {
   PROMETHEUS_URL = undefined,
   METRICS_DASHBOARD = undefined,
   COLLECT_METRICS = "true",
+  AUDIT_LOGGING = "false",
 } = process.env;
 
 
@@ -83,7 +84,10 @@ async function main() {
       message: `I tick, therfore I am!`,
     });
   });
-  const workgroupApi = new WorkgroupApi(profilesService, k8sService, registrationFlowAllowed, USERID_HEADER);
+  const workgroupApi = new WorkgroupApi(
+    profilesService, k8sService, registrationFlowAllowed, USERID_HEADER,
+    AUDIT_LOGGING.toLowerCase() === 'true',
+  );
   app.use('/api', new Api(k8sService, metricsService, workgroupApi).routes());
   app.use('/api/workgroup', workgroupApi.routes());
   app.use('/api', (req: Request, res: Response) =>

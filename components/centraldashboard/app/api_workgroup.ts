@@ -2,6 +2,7 @@ import {V1Namespace} from '@kubernetes/client-node';
 import {Router, Request, Response, NextFunction} from 'express';
 import {Binding as WorkgroupBinding, DefaultApi} from './clients/profile_controller';
 import {KubernetesService, PlatformInfo} from './k8s_service';
+import {auditActivity} from './audit_activity';
 
 import {
     apiError,
@@ -121,7 +122,8 @@ export class WorkgroupApi {
         private profilesService: DefaultApi,
         private k8sService: KubernetesService,
         private registrationFlowAllowed: boolean,
-        private userIdHeader: string) {}
+        private userIdHeader: string,
+        private auditLogging = false) {}
     /** Retrieves and memoizes the PlatformInfo. */
     private async getPlatformInfo(): Promise<PlatformInfo> {
         if (!this.platformInfo) {
@@ -330,7 +332,7 @@ export class WorkgroupApi {
                 });
             }
         })
-        .post('/create', async (req: Request, res: Response) => {
+        .post('/create', auditActivity('create_profile', this.auditLogging), async (req: Request, res: Response) => {
             const profile = req.body as CreateProfileRequest;
             try {
                 const namespace = profile.namespace || req.user.username;
@@ -355,7 +357,7 @@ export class WorkgroupApi {
                 });
             }
         })
-        .get('/env-info', async (req: Request, res: Response) => {
+        .get('/env-info', auditActivity('dashboard_access', this.auditLogging), async (req: Request, res: Response) => {
             try {
                 if (req.user.hasAuth) {
                     return res.json(await this.getProfileAwareEnv(req.user));
@@ -378,7 +380,7 @@ export class WorkgroupApi {
             }
             next();
         })
-        .delete('/nuke-self', async (req: Request, res: Response) => {
+        .delete('/nuke-self', auditActivity('delete_profile', this.auditLogging), async (req: Request, res: Response) => {
             try {
                 const headers = req.user.auth;
                 const namespace = req.user.username;
@@ -434,16 +436,16 @@ export class WorkgroupApi {
                 });
             }
         })
-        .post('/add-contributor/:namespace', async (req: Request, res: Response) => {
+        .post('/add-contributor/:namespace', auditActivity('add_contributor', this.auditLogging), async (req: Request, res: Response) => {
             this.handleContributor('create', 'contributor', req, res);
         })
-        .post('/add-viewer/:namespace', async (req: Request, res: Response) => {
+        .post('/add-viewer/:namespace', auditActivity('add_viewer', this.auditLogging), async (req: Request, res: Response) => {
             this.handleContributor('create', 'viewer', req, res);
         })
-        .delete('/remove-contributor/:namespace', async (req: Request, res: Response) => {
+        .delete('/remove-contributor/:namespace', auditActivity('remove_contributor', this.auditLogging), async (req: Request, res: Response) => {
             this.handleContributor('remove', 'contributor', req, res);
         })
-        .delete('/remove-viewer/:namespace', async (req: Request, res: Response) => {
+        .delete('/remove-viewer/:namespace', auditActivity('remove_viewer', this.auditLogging), async (req: Request, res: Response) => {
             this.handleContributor('remove', 'viewer', req, res);
         });
     }

@@ -8,6 +8,16 @@ deployments. It provides a jump-off point to all other facets of the platform.
 The build artifact of this folder is a Docker container image that hosts the
 Express webserver that serves the API endpoints and front-end application code.
 
+### Activity audit logging
+
+Set `AUDIT_LOGGING=true` on the Central Dashboard server to emit JSON audit
+events to stdout. The server records Dashboard environment requests, profile
+creation and deletion, and workgroup membership changes. Each event includes the
+operation, HTTP result, timestamp, and the authenticated user and namespace
+when available. Events omit headers, URLs, request bodies, and response bodies.
+Logging is disabled by default. Activity within embedded applications is
+handled by those applications.
+
 To build a new container image, run `make` from within this directory. To push
 it to the GitHub Container Registry, run `make push`.
 
