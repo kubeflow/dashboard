@@ -215,6 +215,16 @@ describe('Iframe Container real navigation', () => {
             await waitForPage(`${FIXTURE_URL}#/details/123`);
         });
 
+    it('Should sync page on pushState and replaceState without a click',
+        async () => {
+            await loadFixture(FIXTURE_URL);
+            const {history} = container.$.iframe.contentWindow;
+            history.pushState(null, '', '#/runs/details/123');
+            expect(container.page).toBe(`${FIXTURE_URL}#/runs/details/123`);
+            history.replaceState(null, '', '#/runs');
+            expect(container.page).toBe(`${FIXTURE_URL}#/runs`);
+        });
+
     it('Should sync page on history back inside the iframe', async () => {
         await loadFixture(FIXTURE_URL);
         container.$.iframe.contentDocument
