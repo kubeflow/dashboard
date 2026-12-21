@@ -75,6 +75,11 @@ export class IframeContainer extends PolymerElement {
             contentDocument.addEventListener('click', this._syncIframePage);
             contentWindow.addEventListener('hashchange', this._syncIframePage);
             contentWindow.addEventListener('popstate', this._syncIframePage);
+            // pushState and replaceState fire neither hashchange nor popstate.
+            if (contentWindow.navigation) {
+                contentWindow.navigation.addEventListener(
+                    'currententrychange', this._syncIframePage);
+            }
         });
     }
 
