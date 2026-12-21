@@ -5,7 +5,6 @@ import {KubernetesService} from './k8s_service';
 describe('KubernetesService', () => {
   let mockKubeConfig: jasmine.SpyObj<k8s.KubeConfig>;
   let mockApiClient: jasmine.SpyObj<k8s.CoreV1Api>;
-  let mockCustomApiClient: jasmine.SpyObj<k8s.CustomObjectsApi>;
   let k8sService: KubernetesService;
 
   beforeEach(() => {
@@ -15,12 +14,8 @@ describe('KubernetesService', () => {
     ]);
     mockApiClient = jasmine.createSpyObj<k8s.CoreV1Api>(
         'mockApiClient', ['listNamespace', 'listNamespacedEvent', 'listNode', 'readNamespacedConfigMap']);
-    mockCustomApiClient = jasmine.createSpyObj<k8s.CustomObjectsApi>(
-        'mockCustomApiClient', ['listNamespacedCustomObject']);
     mockKubeConfig.makeApiClient.withArgs(k8s.CoreV1Api)
         .and.returnValue(mockApiClient);
-    mockKubeConfig.makeApiClient.withArgs(k8s.CustomObjectsApi)
-        .and.returnValue(mockCustomApiClient);
 
     k8sService = new KubernetesService(mockKubeConfig);
   });
@@ -209,7 +204,32 @@ describe('KubernetesService', () => {
   });
 
   describe('Get Platform Info', () => {
+    let previousVersion: string | undefined;
+
+    beforeEach(() => {
+      previousVersion = process.env.KUBEFLOW_VERSION;
+      delete process.env.KUBEFLOW_VERSION;
+    });
+
+    afterEach(() => {
+      if (previousVersion === undefined) {
+        delete process.env.KUBEFLOW_VERSION;
+      } else {
+        process.env.KUBEFLOW_VERSION = previousVersion;
+      }
+    });
+
+    it('Uses the distribution version without an Application API client', async () => {
+      process.env.KUBEFLOW_VERSION = ' 26.10.0 ';
+      mockApiClient.listNode.and.returnValue(Promise.resolve({items: []} as k8s.V1NodeList));
+
+      const info = await k8sService.getPlatformInfo();
+      expect(info.kubeflowVersion).toBe('26.10.0');
+      expect(mockKubeConfig.makeApiClient).not.toHaveBeenCalledWith(k8s.CustomObjectsApi);
+    });
+
     it('Returns a known provider and version', async () => {
+      process.env.KUBEFLOW_VERSION = '1.0.0';
       const listNodeResponse = {
         kind: 'List',
         apiVersion: 'v1',
@@ -237,17 +257,8 @@ describe('KubernetesService', () => {
           }
         ]
       };
-      const listApplicationsResponse = {
-        items: [{
-          apiVersion: 'app.k8s.io/v1beta1',
-          kind: 'Application',
-          spec: {descriptor: {type: 'kubeflow', version: '1.0.0'}}
-        }]
-      };
       mockApiClient.listNode.and.returnValue(Promise.resolve(
           listNodeResponse as k8s.V1NodeList));
-      mockCustomApiClient.listNamespacedCustomObject.and.returnValue(
-          Promise.resolve(listApplicationsResponse));
 
       const platformInfo = await k8sService.getPlatformInfo();
       expect(platformInfo).toEqual({
@@ -260,6 +271,7 @@ describe('KubernetesService', () => {
     });
 
     it('Returns other when no providerID is listed', async () => {
+      process.env.KUBEFLOW_VERSION = '1.0.0';
       const response = {
         kind: 'List',
         apiVersion: 'v1',
@@ -279,17 +291,8 @@ describe('KubernetesService', () => {
           }
         ]
       };
-      const listApplicationsResponse = {
-        items: [{
-          apiVersion: 'app.k8s.io/v1beta1',
-          kind: 'Application',
-          spec: {descriptor: {type: 'kubeflow', version: '1.0.0'}}
-        }]
-      };
       mockApiClient.listNode.and.returnValue(Promise.resolve(
           response as k8s.V1NodeList));
-      mockCustomApiClient.listNamespacedCustomObject.and.returnValue(
-          Promise.resolve(listApplicationsResponse));
 
       const platformInfo = await k8sService.getPlatformInfo();
       expect(platformInfo).toEqual({
@@ -300,55 +303,15 @@ describe('KubernetesService', () => {
       });
     });
 
-    it('Returns unknown when no Application resource is found', async () => {
-      const listNodeResponse = {
-        kind: 'List',
-        apiVersion: 'v1',
-        metadata: {
-          selfLink: '',
-        },
-        items: [
-          {
-            apiVersion: 'v1',
-            kind: 'Node',
-            spec: {
-              podCIDR: '10.44.1.0/24',
-              providerID:
-                  'gce://kubeflow-dev/us-east1-d/gke-kubeflow-default-pool-59885f2c-08tm'
-            },
-          },
-          {
-            apiVersion: 'v1',
-            kind: 'Node',
-            spec: {
-              podCIDR: '10.44.0.0/24',
-              providerID:
-                  'gce://kubeflow-dev/us-east1-d/gke-kubeflow-default-pool-59885f2c-r72s'
-            },
-          }
-        ]
-      };
-      mockApiClient.listNode.and.returnValue(Promise.resolve(
-          listNodeResponse as k8s.V1NodeList));
-      mockCustomApiClient.listNamespacedCustomObject.and.returnValue(
-          Promise.resolve({
-              items: [],
-          }));
+    it('Falls back to the build label for a blank version', async () => {
+      process.env.KUBEFLOW_VERSION = '  ';
+      mockApiClient.listNode.and.returnValue(Promise.resolve({items: []} as k8s.V1NodeList));
 
-      const platformInfo = await k8sService.getPlatformInfo();
-      expect(platformInfo).toEqual({
-        provider:
-            'gce://kubeflow-dev/us-east1-d/gke-kubeflow-default-pool-59885f2c-08tm',
-        providerName: 'gce',
-        kubeflowVersion: 'unknown',
-        logoutUrl: '/logout'
-      });
+      expect((await k8sService.getPlatformInfo()).kubeflowVersion).toBe('unknown');
     });
 
     it('Returns defaults on error', async () => {
       mockApiClient.listNode.and.returnValue(
-          Promise.reject({body: 'testing-error'}));
-      mockCustomApiClient.listNamespacedCustomObject.and.returnValue(
           Promise.reject({body: 'testing-error'}));
 
       const platformInfo = await k8sService.getPlatformInfo();

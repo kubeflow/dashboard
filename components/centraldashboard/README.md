@@ -3,6 +3,14 @@
 This component serves as the landing page and central dashboard for Kubeflow
 deployments. It provides a jump-off point to all other facets of the platform.
 
+## Distribution version
+
+Set `KUBEFLOW_VERSION` on the Dashboard container to display the installed
+Kubeflow distribution version. Restart the Pods after changing the value.
+If the variable is missing or blank, the UI keeps its build-time label.
+Deployments that supplied the version through an `app.k8s.io` Application
+should set this variable before upgrading. Dashboard no longer reads that object.
+
 ## Building and Deploying
 
 The build artifact of this folder is a Docker container image that hosts the
