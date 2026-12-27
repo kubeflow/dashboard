@@ -173,18 +173,24 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, request ctrl.Request)
 	} else {
 		// Check exising namespace ownership before move forward
 		owner, ok := foundNs.Annotations["owner"]
-		if ok && owner == instance.Spec.Owner.Name {
+		ownerMatches := ok && owner == instance.Spec.Owner.Name
+		// A namespace controlled by this Profile (same UID) stays ours when spec.owner changes.
+		// Without that reference, only a matching owner annotation lets us manage the namespace.
+		ownerChanged := !ownerMatches && instance.Spec.Owner.Name != "" &&
+			metav1.IsControlledBy(foundNs, instance)
+		if ownerMatches || ownerChanged {
 			oldLabels := map[string]string{}
 			for k, v := range foundNs.Labels {
 				oldLabels[k] = v
 			}
 			setNamespaceLabels(foundNs, defaultKubeflowNamespaceLabels)
 			logger.Info("List of labels to be added to found namespace", "labels", ns.Labels)
-			if !reflect.DeepEqual(oldLabels, foundNs.Labels) {
+			annotationsChanged := setAnnotations(foundNs, map[string]string{"owner": instance.Spec.Owner.Name})
+			if annotationsChanged || !reflect.DeepEqual(oldLabels, foundNs.Labels) {
 				err = r.Update(ctx, foundNs)
 				if err != nil {
-					IncRequestErrorCounter("error updating namespace label", SEVERITY_MAJOR)
-					logger.Error(err, "error updating namespace label")
+					IncRequestErrorCounter("error updating namespace metadata", SEVERITY_MAJOR)
+					logger.Error(err, "error updating namespace metadata")
 					return reconcile.Result{}, err
 				}
 			}
@@ -539,7 +545,8 @@ func (r *ProfileReconciler) updateIstioAuthorizationPolicy(profileIns *profilev1
 			return err
 		}
 	} else {
-		if !reflect.DeepEqual(*istioAuth.Spec.DeepCopy(), *foundAuthorizationPolicy.Spec.DeepCopy()) {
+		annotationsChanged := setAnnotations(foundAuthorizationPolicy, istioAuth.Annotations)
+		if annotationsChanged || !reflect.DeepEqual(*istioAuth.Spec.DeepCopy(), *foundAuthorizationPolicy.Spec.DeepCopy()) {
 			foundAuthorizationPolicy.Spec = *istioAuth.Spec.DeepCopy()
 			logger.Info("Updating Istio AuthorizationPolicy", "namespace", istioAuth.ObjectMeta.Namespace,
 				"name", istioAuth.ObjectMeta.Name)
@@ -654,7 +661,9 @@ func (r *ProfileReconciler) updateRoleBinding(profileIns *profilev1.Profile,
 			return err
 		}
 	} else {
-		if !(reflect.DeepEqual(roleBinding.RoleRef, found.RoleRef) && reflect.DeepEqual(roleBinding.Subjects, found.Subjects)) {
+		// KFAM reads the user and role annotations, so keep them in step with the subjects.
+		annotationsChanged := setAnnotations(found, roleBinding.Annotations)
+		if annotationsChanged || !(reflect.DeepEqual(roleBinding.RoleRef, found.RoleRef) && reflect.DeepEqual(roleBinding.Subjects, found.Subjects)) {
 			found.RoleRef = roleBinding.RoleRef
 			found.Subjects = roleBinding.Subjects
 			logger.Info("Updating RoleBinding", "namespace", roleBinding.Namespace, "name", roleBinding.Name)
@@ -746,6 +755,26 @@ func removeString(slice []string, s string) (result []string) {
 		result = append(result, item)
 	}
 	return
+}
+
+// setAnnotations writes the desired annotations onto obj, keeping any others.
+// It reports whether obj was modified.
+func setAnnotations(obj metav1.Object, desired map[string]string) bool {
+	annotations := obj.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	changed := false
+	for k, v := range desired {
+		if current, ok := annotations[k]; !ok || current != v {
+			annotations[k] = v
+			changed = true
+		}
+	}
+	if changed {
+		obj.SetAnnotations(annotations)
+	}
+	return changed
 }
 
 func setNamespaceLabels(ns *corev1.Namespace, newLabels map[string]string) {
