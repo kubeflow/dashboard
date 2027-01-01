@@ -1,10 +1,15 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	settingsapi "github.com/kubeflow/dashboard/components/poddefaults-webhooks/pkg/apis/settings/v1alpha1"
+	v1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -320,5 +325,62 @@ func TestSetCommandAndArgs(t *testing.T) {
 				t.Fatalf("%#v\n  Not Equals:\n%#v", test.in, test.out)
 			}
 		})
+	}
+}
+
+func TestServeNilAdmissionRequest(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "empty body",
+			body: "",
+		},
+		{
+			name: "malformed JSON body",
+			body: "{invalid",
+		},
+		{
+			name: "AdmissionReview without request field",
+			body: `{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview"}`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/apply-poddefault", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+
+			serveMutatePods(rr, req)
+
+			var review v1.AdmissionReview
+			if err := json.Unmarshal(rr.Body.Bytes(), &review); err != nil {
+				t.Fatalf("expected valid AdmissionReview JSON response, got error: %v", err)
+			}
+			if review.Response == nil {
+				t.Fatal("expected non-nil AdmissionResponse")
+			}
+			if review.Response.Allowed {
+				t.Fatal("expected Allowed to be false")
+			}
+			if review.Response.Result == nil || review.Response.Result.Message == "" {
+				t.Fatal("expected non-empty error message in AdmissionResponse.Result")
+			}
+		})
+	}
+}
+
+func TestMutatePodsNilRequest(t *testing.T) {
+	resp := mutatePods(v1.AdmissionReview{})
+	if resp == nil {
+		t.Fatal("expected non-nil AdmissionResponse")
+	}
+	if resp.Allowed {
+		t.Fatal("expected Allowed to be false")
+	}
+	if resp.Result == nil || resp.Result.Message == "" {
+		t.Fatal("expected non-empty error message in AdmissionResponse.Result")
 	}
 }

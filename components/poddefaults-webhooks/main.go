@@ -615,6 +615,9 @@ func setCommandAndArgs(ctr *corev1.Container, podDefaults []*settingsapi.PodDefa
 
 func mutatePods(ar v1.AdmissionReview) *v1.AdmissionResponse {
 	klog.Info("Entering mutatePods in mutating webhook")
+	if ar.Request == nil {
+		return toAdmissionResponse(fmt.Errorf("admission review request is nil"))
+	}
 	podResource := metav1.GroupVersionResource{Group: "", Version: "v1", Resource: "pods"}
 	if ar.Request.Resource != podResource {
 		klog.Errorf("expect resource to be %s", podResource)
@@ -743,6 +746,10 @@ func serve(w http.ResponseWriter, r *http.Request, admit admitFunc) {
 	if _, _, err := deserializer.Decode(body, nil, &ar); err != nil {
 		klog.Error(err)
 		reviewResponse = toAdmissionResponse(err)
+	} else if ar.Request == nil {
+		err := fmt.Errorf("admission review request is nil")
+		klog.Error(err)
+		reviewResponse = toAdmissionResponse(err)
 	} else {
 		reviewResponse = admit(ar)
 	}
@@ -750,11 +757,15 @@ func serve(w http.ResponseWriter, r *http.Request, admit admitFunc) {
 	response := v1.AdmissionReview{}
 	if reviewResponse != nil {
 		response.Response = reviewResponse
-		response.Response.UID = ar.Request.UID
+		if ar.Request != nil {
+			response.Response.UID = ar.Request.UID
+		}
 	}
-	// reset the Object and OldObject, they are not needed in a response.
-	ar.Request.Object = runtime.RawExtension{}
-	ar.Request.OldObject = runtime.RawExtension{}
+	if ar.Request != nil {
+		// reset the Object and OldObject, they are not needed in a response.
+		ar.Request.Object = runtime.RawExtension{}
+		ar.Request.OldObject = runtime.RawExtension{}
+	}
 
 	resp, err := json.Marshal(response)
 	if err != nil {
